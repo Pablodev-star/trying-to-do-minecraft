@@ -4,10 +4,12 @@ import { BLOCKS, B, ITEMS, I, maxStack, sameKind, copyStack } from './registry.j
 import { moveEntity, aabbIntersectsBlocks, rayAABB } from './physics.js';
 import { Mob, Projectile, PrimedTNT, EndCrystal } from './entities.js';
 import { Boat, Minecart, FishingBobber, isRail, shapeRail } from './vehicles.js';
-import { SOLID, rotateBox } from './world.js';
+import { SOLID, WATER, CH, rotateBox } from './world.js';
 import { shapeBoxes } from './shapes.js';
 import { enchLevel, protectionFactor } from './enchant.js';
 import { EFFECTS, potionEffects } from './effects.js';
+import { useBlock, useItemOn, placeMeta, afterPlace, boneMeal, plantOK, hasOwnSupport } from './blocklogic.js';
+import { SMELTING } from './registry.js';
 
 const GRAV = 32;
 
@@ -150,6 +152,11 @@ export class Player {
     if (amount <= 0) { if (dir) { this.vel.x += dir.x * 4; this.vel.z += dir.z * 4; } return false; }
     const kind = typeof source === 'string' ? source : source?.kind === 'arrow' || source?.ranged ? 'projectile' : 'mob';
     if ((kind === 'fire' || kind === 'lava') && this.hasEffect('fire_resistance')) return false;
+    // a raised shield stops anything coming from the front
+    if (this.using?.kind === 'block' && this.using.time > 0.2 && ['mob', 'projectile', 'explosion'].includes(kind)) {
+      const from = source?.pos ? source.pos.clone().sub(this.pos).setY(0).normalize() : dir ? dir.clone().multiplyScalar(-1).setY(0).normalize() : null;
+      if (!from || from.dot(this.lookDir().setY(0).normalize()) > 0) { this.hurtTime = 0.3; this.damageHeld(1 + Math.floor(amount)); this.game.sfx('dig:wood'); return false; }
+    }
     const isArmorable = !['fall', 'drown', 'starve', 'void', 'magic', 'wither'].includes(kind);
     let dmg = amount;
     if (isArmorable) {
@@ -181,6 +188,7 @@ export class Player {
   }
   die(source) {
     this.dead = true; this.health = 0;
+    this.deathPoint = { x: Math.floor(this.pos.x), y: Math.floor(this.pos.y), z: Math.floor(this.pos.z), dim: this.game.dim };
     const msg = typeof source === 'string' ? { fall: 'cayó desde muy alto', drown: 'se ahogó', lava: 'intentó nadar en lava', fire: 'ardió hasta morir', starve: 'murió de hambre', void: 'cayó al vacío', cactus: 'murió pinchado', explosion: 'explotó', lightning: 'fue alcanzado por un rayo' }[source] ?? 'murió'
       : source instanceof Mob ? `fue asesinado por ${source.type}` : 'murió';
     this.deathMessage = `Jugador ${msg}`;
@@ -262,17 +270,17 @@ export class Player {
     const inLadder = BLOCKS[feetBlock].climbable;
     const hw = this.w / 2;
     const touching = (pred) => aabbIntersectsBlocks(w, this.pos.x - hw, this.pos.y, this.pos.z - hw, this.pos.x + hw, this.pos.y + this.h, this.pos.z + hw, pred);
-    this.inWater = touching((id) => id === B.water);
+    this.inWater = touching((id) => WATER[id] === 1);
     this.inLava = touching((id) => id === B.lava);
     const inWeb = touching((id) => id === B.cobweb);
     const headId = w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y + 1.62), Math.floor(this.pos.z));
-    this.headInWater = headId === B.water;
+    this.headInWater = WATER[headId] === 1;
     this.headInLava = headId === B.lava;
     const below = w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y - 0.05), Math.floor(this.pos.z));
 
     let speed = this.flying ? (this.sprinting ? 21.6 : 10.9) : this.sneaking ? 1.31 : this.sprinting ? 5.61 : 4.32;
     if (this.using) speed *= 0.35;
-    if (!this.flying && below === B.soul_sand) speed *= 0.5;
+    if (!this.flying && (below === B.soul_sand || below === B.honey_block)) speed *= 0.5;
     if (this.inWater && !this.flying) speed *= 0.5 + 0.5 * Math.min(3, enchLevel(this.armor[3], 'depth_strider')) / 3;
     if (this.hasEffect('speed')) speed *= 1 + 0.2 * this.effectLevel('speed');
     if (this.hasEffect('slowness')) speed *= Math.max(0, 1 - 0.15 * this.effectLevel('slowness'));
@@ -332,7 +340,8 @@ export class Player {
       if (this.onGround && this.fallStart != null) {
         const d = this.fallStart - this.pos.y - 3;
         const landed = w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y - 0.2), Math.floor(this.pos.z));
-        if (d > 0 && this.mode === 'survival' && landed !== B.hay_block && landed !== B.water) this.hurt(Math.ceil(d), 'fall');
+        if (d > 0 && this.mode === 'survival' && landed !== B.hay_block && landed !== B.slime_block && !WATER[landed] && !(this.windSafe > 0)) this.hurt(Math.ceil(landed === B.honey_block ? d * 0.2 : d), 'fall');
+        if (landed === B.slime_block && !this.sneaking) this.bounce = Math.min(18, Math.sqrt(2 * GRAV * (d + 3)) * 0.8);
         if (d > 0) { this.game.sfx('land'); this.game.particles.dust(this.pos.x, this.pos.y, this.pos.z, landed, Math.min(40, 6 + Math.ceil(d * 4)), 0.5, 1.5); }
         this.fallStart = null;
       }
@@ -343,6 +352,8 @@ export class Player {
       }
     }
 
+    if (this.bounce) { this.vel.y = this.bounce; this.onGround = false; this.bounce = 0; }
+    if (this.windSafe > 0) this.windSafe -= dt;
     // ---- survival mechanics
     this.tickEffects(dt);
     if (this.hasEffect('levitation') && !this.flying) { this.vel.y = 0.9 * this.effectLevel('levitation') * 2; this.fallStart = null; }
@@ -359,7 +370,7 @@ export class Player {
       this.portalTime += dt;
       if (this.portalTime > (creative ? 0.5 : 4)) { this.portalTime = 0; this.portalCooldown = 6; this.game.travel(this.game.dim === 'nether' ? 'overworld' : 'nether'); return; }
     } else if (!this.portalLock) this.portalTime = Math.max(0, this.portalTime - dt * 2);
-    if (this.pos.y < -64) { if (this.mode === 'survival') this.hurt(4, 'void'); else if (this.pos.y < -100) this.pos.y = 140; }
+    if (this.pos.y < this.game.world.minY - 64) { if (this.mode === 'survival') this.hurt(4, 'void'); else if (this.pos.y < this.game.world.minY - 100) this.pos.y = 180; }
   }
 
   survivalTick(dt, touching) {
@@ -371,6 +382,8 @@ export class Player {
     // lava / fire
     if (this.hasEffect('fire_resistance')) this.fire = 0;
     if (this.inLava && !this.hasEffect('fire_resistance')) { this.fire = 8; this.lavaTimer = (this.lavaTimer ?? 0) + dt; if (this.lavaTimer > 0.5) { this.lavaTimer = 0; this.hurtTime = 0; this.hurt(4, 'lava'); } }
+    if (touching((id) => id === B.campfire || id === B.soul_campfire) && !this.sneaking) this.hurt(1, 'fire');
+    if (this.world.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z)) === B.wither_rose) this.addEffect('wither', 2, 0);
     if (touching((id) => id === B.fire)) this.fire = Math.max(this.fire, 4);
     if (this.inWater) this.fire = 0;
     if (this.fire > 0) { this.fire -= dt; this.fireTimer = (this.fireTimer ?? 0) + dt; if (this.fireTimer > 1) { this.fireTimer = 0; this.hurt(1, 'fire'); } }
@@ -513,6 +526,7 @@ export class Player {
     if (this.hasEffect('weakness')) dmg = Math.max(0, dmg - 4);
     const crit = !this.onGround && this.vel.y < 0 && !this.inWater;
     if (crit) dmg *= 1.5;
+    if (it?.name === 'mace' && this.fallStart != null && this.fallStart - this.pos.y > 1.5) { dmg += Math.min(40, (this.fallStart - this.pos.y) * 3); this.fallStart = null; this.vel.y = 6; this.game.sfx('explode'); this.game.particles.burst(e.pos.x, e.pos.y + 0.5, e.pos.z, 0xc8d0e0); }
     if (this.mode === 'creative' && e instanceof Mob && e.type !== 'ender_dragon') dmg = Math.max(dmg, 1000);
     const dir = this.lookDir().setY(0).normalize();
     if (this.sprinting) dir.multiplyScalar(1.6);
@@ -616,12 +630,13 @@ export class Player {
       if (id === B.composter) {
         const m = w.getMeta(hit.x, hit.y, hit.z);
         if (m >= 7) { w.setBlock(hit.x, hit.y, hit.z, B.composter, 0); g.spawnItem(hit.x + 0.5, hit.y + 1, hit.z + 0.5, { id: I.bone_meal, count: 1 }); g.sfx('dig:grass'); return; }
-        const compost = { wheat_seeds: 0.3, short_grass: 0.3, oak_leaves: 0.3, spruce_leaves: 0.3, birch_leaves: 0.3, jungle_leaves: 0.3, acacia_leaves: 0.3, oak_sapling: 0.3, spruce_sapling: 0.3, birch_sapling: 0.3, sugar_cane: 0.5, cactus: 0.5, melon_slice: 0.5, wheat: 0.65, carrot: 0.65, potato: 0.65, apple: 0.65, pumpkin: 0.65, melon: 0.65, dandelion: 0.65, poppy: 0.65, bread: 0.85, baked_potato: 0.85, cookie: 0.85, hay_block: 0.85 };
+        const cn = it?.name ?? '';
+        const compost = { [cn]: /_leaves$|_sapling$|seeds$|^(seagrass|kelp|moss_carpet|hanging_roots|short_grass|glow_berries|sweet_berries|pink_petals)$/.test(cn) ? 0.3 : /^(vine|cactus|dried_kelp_block|tall_grass|nether_sprouts|weeping_vines|twisting_vines)$/.test(cn) ? 0.5 : /tulip|azalea$|^(beetroot|cocoa_beans|fern|lily_pad|moss_block|sea_pickle|sunflower|lilac|rose_bush|peony|cornflower|allium|blue_orchid|azure_bluet|oxeye_daisy|lily_of_the_valley|wither_rose|brown_mushroom|red_mushroom|nether_wart|spore_blossom|big_dripleaf)$/.test(cn) ? 0.65 : cn === 'cake' ? 1 : undefined,  wheat_seeds: 0.3, short_grass: 0.3, oak_leaves: 0.3, spruce_leaves: 0.3, birch_leaves: 0.3, jungle_leaves: 0.3, acacia_leaves: 0.3, oak_sapling: 0.3, spruce_sapling: 0.3, birch_sapling: 0.3, sugar_cane: 0.5, cactus: 0.5, melon_slice: 0.5, wheat: 0.65, carrot: 0.65, potato: 0.65, apple: 0.65, pumpkin: 0.65, melon: 0.65, dandelion: 0.65, poppy: 0.65, bread: 0.85, baked_potato: 0.85, cookie: 0.85, hay_block: 0.85 };
         const chance = it && compost[it.name];
         if (chance) { this.consumeHeld(); if (Math.random() < chance) w.setBlock(hit.x, hit.y, hit.z, B.composter, Math.min(7, m + 1)); g.sfx('dig:grass'); g.particles?.burst(hit.x + 0.5, hit.y + 1, hit.z + 0.5, 0x8aa040); return; }
       }
       if (id === B.bed) { g.sleep(hit); return; }
-      if (id === B.oak_door) { g.toggleDoor(hit.x, hit.y, hit.z); return; }
+      if (useBlock(this, hit, it, held, SMELTING)) { this.swing = 1; return; }
       if (id === B.lever) { w.setBlock(hit.x, hit.y, hit.z, id, w.getMeta(hit.x, hit.y, hit.z) ^ 8); g.sfx('click'); return; }
       if (id === B.stone_button || id === B.oak_button) {
         const m = w.getMeta(hit.x, hit.y, hit.z);
@@ -680,12 +695,30 @@ export class Player {
       g.sfx('equip'); g.ui.refresh();
       return;
     }
-    const throwable = { snowball: 'snowball', egg: 'egg', ender_pearl: 'ender_pearl' }[it.name];
+    if (it.toolType === 'shield') { this.using = { kind: 'block', time: 0 }; return; }
+    if (it.toolType === 'trident') { this.using = { kind: 'trident', time: 0 }; return; }
+    if (it.name === 'spyglass') { this.using = { kind: 'spy', time: 0 }; g.sfx('equip'); return; }
+    if (it.toolType === 'crossbow') {
+      if (held.data?.loaded) {
+        const dir = this.lookDir();
+        const pr = new Projectile(g, 'arrow', this.eyePos().addScaledVector(dir, 0.3), dir.multiplyScalar(68), this);
+        pr.power = 1.35 * (1 + 0.25 * enchLevel(held, 'power'));
+        g.addEntity(pr); delete held.data.loaded; if (!Object.keys(held.data).length) delete held.data; this.damageHeld(); g.sfx('bow'); this.placeCooldown = 0.35; g.ui.refresh();
+      } else if (this.mode === 'creative' || this.countItem(I.arrow) > 0) this.using = { kind: 'crossbow', time: 0 };
+      return;
+    }
+    const throwable = { snowball: 'snowball', egg: 'egg', ender_pearl: 'ender_pearl', wind_charge: 'wind_charge' }[it.name];
     if (throwable) {
       const dir = this.lookDir();
       const pr = new Projectile(g, throwable, this.eyePos().addScaledVector(dir, 0.4), dir.multiplyScalar(30), this);
       g.addEntity(pr); this.consumeHeld(); this.swing = 1; g.sfx('throw');
       return;
+    }
+    if (it.name === 'recovery_compass' || it.name === 'compass') {
+      const t = it.name === 'compass' ? g.worldSpawn : this.deathPoint?.dim === g.dim ? this.deathPoint : null;
+      if (!t) { g.chat(it.name === 'compass' ? 'La brújula gira sin rumbo.' : 'La brújula de recuperación no encuentra tu última muerte aquí.'); return; }
+      const dx = t.x - this.pos.x, dz = t.z - this.pos.z, dirs = ['norte', 'noreste', 'este', 'sureste', 'sur', 'suroeste', 'oeste', 'noroeste'];
+      g.chat(`${it.name === 'compass' ? 'Punto de aparición' : 'Última muerte'}: ${Math.round(Math.hypot(dx, dz))} bloques al ${dirs[(Math.round(Math.atan2(dx, -dz) / (Math.PI / 4)) + 8) & 7]}.`); return;
     }
     if (it.name === 'ender_eye' && !hit) {
       if (g.dim !== 'overworld') return;
@@ -721,6 +754,7 @@ export class Player {
     }
     if (!hit) return;
     const id = hit.id;
+    if (useItemOn(this, hit, it, held)) return;
     // tools on blocks
     if (it.toolType === 'hoe' && (id === B.grass_block || id === B.dirt) && !w.getBlock(hit.x, hit.y + 1, hit.z)) {
       w.setBlock(hit.x, hit.y, hit.z, B.farmland); this.damageHeld(); g.sfx('dig:grass'); this.swing = 1; return;
@@ -733,12 +767,12 @@ export class Player {
       return;
     }
     if (it.name === 'bone_meal') {
+      if (boneMeal(this, hit)) return;
       if (id >= B.wheat_0 && id <= B.potatoes_7) {
         const stage = (id - B.wheat_0) % 8;
         w.setBlock(hit.x, hit.y, hit.z, id - stage + Math.min(7, stage + 2 + ((Math.random() * 3) | 0)));
         this.consumeHeld(); g.particles?.burst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, 0x60ff60); return;
       }
-      if (id === B.oak_sapling || id === B.spruce_sapling || id === B.birch_sapling) { if (Math.random() < 0.45) w.growTree(hit.x, hit.y, hit.z, id); this.consumeHeld(); return; }
       if (id === B.grass_block) {
         for (let i = 0; i < 24; i++) {
           const x = hit.x + ((Math.random() * 7) | 0) - 3, z = hit.z + ((Math.random() * 7) | 0) - 3;
@@ -806,7 +840,7 @@ export class Player {
     const tgt = this.placeTarget(hit);
     if (!tgt) return;
     const { x, y, z } = tgt;
-    if (y < 0 || y >= 128) return;
+    if (y < w.minY || y >= (this.game.dim === 'nether' ? 127 : CH)) return;
     if (b.shape === 'slab' && w.getBlock(x, y, z) === id) {
       if (this.blocked([[x, y, z, [[0, 0, 0, 1, 1, 1]]]])) return;
       w.setBlock(x, y, z, B[b.base]); this.consumeHeld(); this.swing = 1; g.sfx('place:' + b.sound); return;
@@ -814,17 +848,19 @@ export class Player {
     // support rules
     const below = w.getBlock(x, y - 1, z);
     if (b.render === 'cross' && id !== B.cobweb) {
-      const ok = id === B.sugar_cane ? (below === B.sugar_cane || below === B.grass_block || below === B.dirt || below === B.sand)
-        : (below === B.grass_block || below === B.dirt || below === B.podzol || below === B.farmland || below === B.farmland_wet || ((id === B.brown_mushroom || id === B.red_mushroom) && SOLID[below]) || (id === B.dead_bush && (below === B.sand || below === B.red_sand)));
+      const ok = hasOwnSupport(b) || plantOK(w, x, y, z, id) || (id === B.sugar_cane && (below === B.red_sand || below === B.mud || below === B.moss_block)) || (id === B.sugar_cane ? (below === B.sugar_cane || below === B.grass_block || below === B.dirt || below === B.sand)
+        : (below === B.grass_block || below === B.dirt || below === B.podzol || below === B.farmland || below === B.farmland_wet || ((id === B.brown_mushroom || id === B.red_mushroom) && SOLID[below]) || (id === B.dead_bush && (below === B.sand || below === B.red_sand))));
       if (!ok) return;
     }
     if (id === B.cactus && below !== B.sand && below !== B.cactus && below !== B.red_sand) return;
     // metadata
+    const own = placeMeta(this, b, x, y, z, hit, fracY);
+    if (own === null) return;
     let meta = 0;
     const [fx, fy, fz] = hit.face;
     if (b.orient) meta = this.facingMeta();
     if (b.shape === 'slab') meta = fy === -1 || (fy === 0 && fracY > 0.5) ? 1 : 0;
-    if (b.shape === 'stairs') { meta = (meta + 2) & 3; if (fy === -1 || (fy === 0 && fracY > 0.5)) meta |= 4; }
+    if (b.shape === 'stairs') { meta = (4 - meta) & 3; if (fy === -1 || (fy === 0 && fracY > 0.5)) meta |= 4; }
     if (b.shape === 'torch') {
       if (fy === 1 || (!fx && !fz)) { if (!SOLID[below]) return; meta = 0; }
       else {
@@ -845,12 +881,13 @@ export class Player {
       else if (Math.abs(d.x) > Math.abs(d.z)) meta = d.x > 0 ? 4 : 5; else meta = d.z > 0 ? 2 : 3;
     }
     if (id === B.hopper) meta = fy !== 0 ? 0 : fz === 1 ? 3 : fz === -1 ? 1 : fx === 1 ? 2 : 4;
+    if (own !== undefined) meta = own;
     // two-block structures
     let extra = null;
     if (b.shape === 'door') {
       const up = w.getBlock(x, y + 1, z);
       if ((up && !BLOCKS[up].replaceable) || !SOLID[below]) return;
-      meta = this.facingMeta();
+      meta = (4 - this.facingMeta()) & 3;
       extra = { x, y: y + 1, z, meta: meta | 4 };
     }
     if (b.shape === 'bed') {
@@ -877,6 +914,7 @@ export class Player {
     w.setBlock(x, y, z, id, meta, extra ? { noUpdate: true } : {});
     if (isRail(id)) { shapeRail(w, x, y, z); for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [-1, 0, 1]) shapeRail(w, x + dx, y + dy, z + dz); }
     if (extra) { w.setBlock(extra.x, extra.y, extra.z, id, extra.meta, { noUpdate: true }); }
+    afterPlace(this, x, y, z, id, meta, this.heldItem());
     this.consumeHeld();
     this.swing = 1;
     g.stats.placed++;
@@ -925,11 +963,27 @@ export class Player {
         if (it.name === 'spider_eye') this.addEffect('poison', 5, 0);
         if (it.name === 'pufferfish') { this.addEffect('hunger', 15, 2); this.addEffect('poison', 60, 1); }
         if (it.name === 'chicken' && Math.random() < 0.3) this.addEffect('hunger', 30, 0);
-        if (it.name === 'mushroom_stew') this.replaceHeld(I.bowl); else this.consumeHeld();
+        if (it.name === 'poisonous_potato' && Math.random() < 0.6) this.addEffect('poison', 5, 0);
+        if (['mushroom_stew', 'beetroot_soup', 'rabbit_stew'].includes(it.name)) this.replaceHeld(I.bowl); else this.consumeHeld();
         this.game.sfx('burp');
         this.using = null;
         this.game.ui.refresh();
       }
+    } else if (this.using.kind === 'block' || this.using.kind === 'spy') {
+      if (!holding) this.using = null;
+    } else if (this.using.kind === 'crossbow') {
+      if (!holding) { this.using = null; return; }
+      if (this.using.time >= 1.1) { this.using = null; if (this.mode !== 'creative') this.takeItem(I.arrow, 1); held.data = { ...held.data, loaded: 1 }; this.game.sfx('click'); this.placeCooldown = 0.4; this.game.ui.refresh(); }
+    } else if (this.using.kind === 'trident') {
+      if (holding) return;
+      const t = this.using.time; this.using = null;
+      if (t < 0.4) return;
+      const dir = this.lookDir();
+      const pr = new Projectile(this.game, 'trident', this.eyePos().addScaledVector(dir, 0.4), dir.multiplyScalar(46), this);
+      this.damageHeld();
+      const s = this.heldItem();
+      if (s) { pr.stack = copyStack(s, 1); if (this.mode !== 'creative') this.inventory[this.selected] = null; }
+      this.game.addEntity(pr); this.swing = 1; this.game.sfx('throw'); this.game.ui.refresh();
     } else if (this.using.kind === 'bow') {
       if (!holding) {
         const charge = Math.min(1, this.using.time / 1);

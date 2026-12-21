@@ -1,6 +1,7 @@
 // Procedural 16x16 pixel-art textures, painted from scratch in code.
 // Builds a block atlas (for the world mesh) and per-item sprite canvases (for the GUI).
 import { hashString, mulberry32 } from './noise.js';
+import { blockTex2, itemTex2 } from './textures2.js';
 
 const S = 16;
 export const ATLAS_TILES = 32; // 32x32 tiles
@@ -594,6 +595,8 @@ for (let i = 0; i < 8; i++) {
 for (let i = 0; i < 10; i++) blockTexDefs['destroy_' + i] = () => crack(i);
 
 // ---------------------------------------------------------------- atlas
+Object.assign(blockTexDefs, blockTex2({ Tex, hex, shade, mix, noiseTex, stone, ore, cobble, planks, logSide, logTop, wool, mineral, bricks, cross, flower, sapling, WOOL_COLORS, base: { ...blockTexDefs } }));
+
 export const tileIndex = {};
 export const atlasCanvas = document.createElement('canvas');
 atlasCanvas.width = atlasCanvas.height = ATLAS_SIZE;
@@ -611,6 +614,7 @@ const tileCanvases = {};
     tileCanvases[name] = c;
     tileIndex[name] = idx++;
   }
+  if (idx > ATLAS_TILES * ATLAS_TILES) console.error('atlas full', idx);
 }
 export function tileCanvas(name) { return tileCanvases[name]; }
 const uvCache = new Map();
@@ -880,6 +884,7 @@ export const SPAWN_EGG_COLORS = {
 };
 for (const [m, [a, b]] of Object.entries(SPAWN_EGG_COLORS)) itemSpriteDefs[m + '_spawn_egg'] = () => spawnEgg(m + 'egg', a, b);
 
+Object.assign(itemSpriteDefs, itemTex2({ Tex, hex, shade, blob, gem, dust, rod, toolSprite, spawnEgg, food, WOOL_COLORS, items: { ...itemSpriteDefs } }));
 const itemCanvases = {};
 for (const [name, fn] of Object.entries(itemSpriteDefs)) {
   const t = fn();

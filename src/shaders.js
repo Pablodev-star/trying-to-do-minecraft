@@ -60,14 +60,16 @@ export function makeFireShell(uniforms, w, h) {
 // ---------------------------------------------------------------- chunk material
 export function chunkShaders(alphaTest, translucent) {
   const vert = /* glsl */`
-attribute vec2 light;
-attribute vec3 color;
-attribute float mat;
+attribute vec4 light;
+attribute vec4 color;
 uniform float time; uniform float shaderOn; uniform mat4 shadowMatrix; uniform float rain;
 varying vec2 vUv; varying vec2 vLight; varying vec3 vColor; varying float vDist;
 varying vec3 vWorldPos; varying vec3 vNormal; varying vec4 vShadow; varying float vMat;
 void main(){
-  vUv = uv; vLight = light; vColor = color; vMat = mat; vNormal = normal;
+  float mat = floor(light.z * 255.0 + 0.5);
+  float shade = mat == 2.0 ? 0.9 : mat > 4.5 && mat < 7.5 ? 1.0 : normal.y > 0.5 ? 1.0 : normal.y < -0.5 ? 0.5 : abs(normal.z) > 0.5 ? 0.8 : 0.6;
+  vUv = uv; vLight = light.xy; vColor = color.rgb * shade * color.a; vMat = mat; vNormal = normal;
+  if (mat == 2.0) mat *= light.w;
   vec4 wp = modelMatrix * vec4(position, 1.0);
   if (shaderOn > 0.5) {
     float wind = 1.0 + rain * 1.5;
@@ -235,8 +237,8 @@ export class ShaderPipeline {
     this.shadowMat = new THREE.ShaderMaterial({
       uniforms: worldUniforms,
       vertexShader: /* glsl */`
-attribute float mat; uniform float time; uniform float rain; varying vec2 vUv;
-void main(){
+attribute vec4 light; uniform float time; uniform float rain; varying vec2 vUv;
+void main(){ float mat = floor(light.z * 255.0 + 0.5); if (mat == 2.0) mat *= light.w;
   vUv = uv; vec4 wp = modelMatrix * vec4(position, 1.0);
   float wind = 1.0 + rain * 1.5;
   if (mat > 0.5 && mat < 1.5) { wp.x += sin(time * 1.7 + wp.x * 0.6 + wp.y * 0.4) * 0.035 * wind; wp.z += cos(time * 1.3 + wp.z * 0.6 + wp.y * 0.3) * 0.035 * wind; }

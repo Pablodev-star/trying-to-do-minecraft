@@ -2,6 +2,7 @@
 // Boxes are in block-local units [x0,y0,z0,x1,y1,z1] with 0..1 range (fences collide up to 1.5).
 // `get(dx, dy, dz)` returns the block id of a neighbour.
 import { BLOCKS } from './registry.js';
+import { POT_PLANTS } from './content.js';
 
 export function rotateBox(b, r) {
   let [x0, y0, z0, x1, y1, z1] = b;
@@ -18,12 +19,14 @@ function connects(id, self) {
   if (!id) return false;
   const b = BLOCKS[id];
   if (b.shape === self.shape && (self.shape !== 'fence' || b.name.includes('nether') === self.name.includes('nether'))) return true;
-  if (self.shape === 'fence' && b.name.endsWith('_fence_gate')) return true;
+  if ((self.shape === 'fence' || self.shape === 'wall') && b.shape === 'gate') return true;
+  if (self.shape === 'wall' && b.shape === 'pane') return true;
   return b.opaque && b.render === 'cube';
 }
 
 // Render/selection boxes
-export function shapeBoxes(b, meta, get) {
+const tex = (bx, t) => { bx.tex = t; return bx; };
+export function shapeBoxes(b, meta, get, render = false) {
   switch (b.shape) {
     case 'slab': return [meta & 1 ? px([0, 8, 0, 16, 16, 16]) : px([0, 0, 0, 16, 8, 16])];
     case 'stairs': {
@@ -40,6 +43,48 @@ export function shapeBoxes(b, meta, get) {
         const [dx, , dz] = DIRS[d];
         if (connects(get(dx, 0, dz), b)) { out.push(px(arms[d]), px(arms2[d])); }
       }
+      return out;
+    }
+    case 'wall': {
+      const con = DIRS.map(([dx, , dz]) => connects(get(dx, 0, dz), b));
+      const straight = (con[0] && con[2] && !con[1] && !con[3]) || (con[1] && con[3] && !con[0] && !con[2]);
+      const above = get(0, 1, 0), tall = above && (BLOCKS[above].opaque || BLOCKS[above].shape === 'wall');
+      const h = tall ? 16 : 14, out = [];
+      if (!straight || tall) out.push(px([4, 0, 4, 12, 16, 12]));
+      const arms = straight && !tall ? [[5, 0, 8, 11, h, 16], [0, 0, 5, 8, h, 11], [5, 0, 0, 11, h, 8], [8, 0, 5, 16, h, 11]] : [[5, 0, 12, 11, h, 16], [0, 0, 5, 4, h, 11], [5, 0, 0, 11, h, 4], [12, 0, 5, 16, h, 11]];
+      for (let d = 0; d < 4; d++) if (con[d]) out.push(px(arms[d]));
+      return out;
+    }
+    case 'gate': {
+      const parts = meta & 4
+        ? [[0, 5, 7, 2, 16, 9], [14, 5, 7, 16, 16, 9], [0, 6, 9, 2, 9, 15], [0, 12, 9, 2, 15, 15], [0, 6, 13, 2, 15, 15], [14, 6, 9, 16, 9, 15], [14, 12, 9, 16, 15, 15], [14, 6, 13, 16, 15, 15]]
+        : [[0, 5, 7, 2, 16, 9], [14, 5, 7, 16, 16, 9], [2, 6, 7, 14, 9, 9], [2, 12, 7, 14, 15, 9], [6, 9, 7, 10, 12, 9]];
+      return parts.map((p) => rotateBox(px(p), meta & 3));
+    }
+    case 'trapdoor': return [meta & 4 ? rotateBox(px([0, 0, 0, 16, 16, 3]), meta & 3) : px(meta & 8 ? [0, 13, 0, 16, 16, 16] : [0, 0, 0, 16, 3, 16])];
+    case 'vine': {
+      // meta bits 0-3: attached to DIRS[i]; 4: ceiling; 5: floor
+      const s = [[0, 0, 15.2, 16, 16, 15.6], [0.4, 0, 0, 0.8, 16, 16], [0, 0, 0.4, 16, 16, 0.8], [15.2, 0, 0, 15.6, 16, 16], [0, 15.2, 0, 16, 15.6, 16], [0, 0.4, 0, 16, 0.8, 16]];
+      const out = [];
+      for (let i = 0; i < 6; i++) if (meta & (1 << i)) out.push(px(s[i]));
+      return out.length ? out : [px(s[5])];
+    }
+    case 'painting': return [tex(rotateBox(px([0, 0, 0, 16, 16, 1]), meta & 3), `painting_${(meta >> 2) & 3}`)];
+    case 'dripleaf': return meta & 1 ? [tex(px([7, 0, 7, 9, 16, 9]), 'big_dripleaf_stem')] : [px([0, 13, 0, 16, 15, 16]), tex(px([7, 0, 7, 9, 13, 9]), 'big_dripleaf_stem')];
+    case 'bamboo': {
+      const out = [tex(px([6.5, 0, 6.5, 9.5, 16, 9.5]), 'bamboo_stalk')];
+      if (render && meta) out.push(tex(px([0, 0, 7.9, 16, 16, 8.1]), 'bamboo_leaves'), tex(px([7.9, 0, 0, 8.1, 16, 16]), 'bamboo_leaves'));
+      return out;
+    }
+    case 'cocoa': { const s = 2 + ((meta >> 2) & 3); return [rotateBox(px([8 - s, 12 - s * 2, 1, 8 + s, 12, 1 + s * 2]), meta & 3)]; }
+    case 'rod': return [px(b.name === 'chain' ? (meta === 1 ? [0, 6.5, 6.5, 16, 9.5, 9.5] : meta === 2 ? [6.5, 6.5, 0, 9.5, 9.5, 16] : [6.5, 0, 6.5, 9.5, 16, 9.5]) : [7, 0, 7, 9, 12, 9]), ...(b.name === 'chain' ? [] : [px([6, 12, 6, 10, 16, 10])])];
+    case 'candle': return [[[7, 0, 7, 9, 6, 9]], [[5, 0, 6, 7, 6, 8], [9, 0, 8, 11, 5, 10]], [[5, 0, 5, 7, 6, 7], [9, 0, 6, 11, 5, 8], [6, 0, 9, 8, 3, 11]], [[5, 0, 5, 7, 6, 7], [9, 0, 5, 11, 5, 7], [5, 0, 9, 7, 4, 11], [9, 0, 9, 11, 3, 11]]][meta & 3].map(px);
+    case 'bell': return [tex(px([0, 14, 7, 16, 16, 9]), 'oak_planks'), px([5, 5, 5, 11, 12, 11]), px([4, 4, 4, 12, 6, 12]), px([7, 12, 7, 9, 14, 9])].map((bx) => { const r = rotateBox(bx, meta & 3); if (bx.tex) r.tex = bx.tex; return r; });
+    case 'cake': return [px([1 + (meta & 7) * 2, 0, 1, 15, 8, 15])];
+    case 'pot': {
+      const out = [px([5, 0, 5, 11, 6, 11])];
+      const pl = render && POT_PLANTS[meta];
+      if (pl) out.push(tex(px([1, 4, 7.9, 15, 18, 8.1]), pl), tex(px([7.9, 4, 1, 8.1, 18, 15]), pl));
       return out;
     }
     case 'pane': {
@@ -79,13 +124,14 @@ export function shapeBoxes(b, meta, get) {
 
 // Collision boxes (fences are 1.5 tall, torches/panes thin, etc.)
 export function collisionBoxes(b, meta, get) {
-  if (b.shape === 'fence') {
+  if (b.shape === 'gate') return meta & 4 ? [] : [rotateBox(px([0, 0, 6, 16, 24, 10]), meta & 3)];
+  if (b.shape === 'fence' || b.shape === 'wall') {
     const boxes = shapeBoxes(b, meta, get);
     let x0 = 0.375, z0 = 0.375, x1 = 0.625, z1 = 0.625;
     for (const bx of boxes) { x0 = Math.min(x0, bx[0]); z0 = Math.min(z0, bx[2]); x1 = Math.max(x1, bx[3]); z1 = Math.max(z1, bx[5]); }
     return [[x0, 0, z0, x1, 1.5, z1]];
   }
-  if (b.shape === 'torch') return [];
+  if (b.shape === 'torch' || !b.solid) return [];
   return shapeBoxes(b, meta, get);
 }
 

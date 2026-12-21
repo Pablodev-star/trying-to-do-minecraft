@@ -5,7 +5,7 @@
 import * as THREE from '../lib/three.module.min.js';
 import { BLOCKS, B } from './registry.js';
 import { SOLID, OPAQUE } from './world.js';
-import { biomeColors } from './worldgen.js';
+import { biomeColors, CH } from './worldgen.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const R = Math.random;
@@ -217,7 +217,7 @@ export class Ambient {
     for (let i = 0; i < samples; i++) {
       const r = i % 3 === 0 ? 16 : 9;
       const x = px + ((R() * r * 2) | 0) - r, y = py + ((R() * r * 2) | 0) - r, z = pz + ((R() * r * 2) | 0) - r;
-      if (y < 0 || y > 127) continue;
+      if (y < w.minY || y >= CH) continue;
       const id = w.getBlock(x, y, z);
       if (!id) continue;
       const h = this.handlers[id];
