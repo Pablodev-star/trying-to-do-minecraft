@@ -27,12 +27,9 @@ export const worldUniforms = {
   fogNear: { value: 40 },
   fogFar: { value: 90 },
   time: { value: 0 },
-  shaderOn: { value: 0 },
   shadowMap: { value: null },
   shadowMatrix: { value: new THREE.Matrix4() },
-  shadowStrength: { value: 1 },
   sunDir: { value: new THREE.Vector3(0.3, 1, 0.2).normalize() },
-  sunColor: { value: new THREE.Color(1, 0.95, 0.85) },
   skyColor: { value: new THREE.Color(0x78a7ff) },
   cameraPos: { value: new THREE.Vector3() },
   rain: { value: 0 },
@@ -557,7 +554,7 @@ export class World {
             const F = FACES[f];
             const nid = getP(x + F.n[0], y + F.n[1], z + F.n[2]);
             if (OPAQUE[nid]) continue;
-            if (nid === id && !b.opaque && !(this.game?.options?.fancy && b.leaves)) continue; // glass/ice (and leaves on "fast" graphics)
+            if (nid === id && !b.opaque && !(b.leaves && (this.game?.options?.fancy || this.game?.gfxLevel))) continue; // glass/ice (and leaves on "fast" graphics)
             const tex = texFor(b, f, meta);
             const tint = b.tint && (b.tint !== 'grass_top' || F.side === 'top') ? tintFor(b.tint, x, z) : null;
             emitFace(buf, F, x, y, z, tex, tint, getP, getL, FULL_BOX, false, false, b.leaves ? 1 : b.anim === 4 ? 8 : 0);

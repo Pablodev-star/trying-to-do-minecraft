@@ -114,6 +114,7 @@ export class Entity {
     else { this.vel.x *= drag ** (dt * 20); this.vel.z *= drag ** (dt * 20); }
   }
   lightAt() {
+    if (this.game.gfxLevel) return 1; // the shaders light entities per pixel
     const l = this.world.getLight(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.5), Math.floor(this.pos.z));
     const s = (l >> 4) / 15 * this.game.daylightLevel, b = (l & 15) / 15;
     return Math.max(0.12, Math.max(s, b, this.game.dimAmbient));
@@ -138,8 +139,8 @@ export class Entity {
       if (SOLID[id]) { const bb = BLOCKS[id].shape === 'slab' && !(w.getMeta(fx, y, fz) & 8) ? 0.5 : 1; top = y + bb; if (top > this.pos.y + 0.01) top = y + 1; break; }
     }
     const h = top == null ? 9 : this.pos.y - top;
-    const vis = !this.dead && h < 3 && h > -0.2 && worldUniforms.shaderOn.value < 0.5 && !this.inWater;
-    this.shadow.visible = vis;
+    const vis = !this.dead && h < 3 && h > -0.2 && !this.inWater;
+    this.shadow.visible = vis && !this.game.gfxLevel;
     if (!vis) return;
     this.shadow.position.y = top - this.pos.y + 0.015;
     this.shadow.material.opacity = 0.5 * (1 - h / 3) * Math.min(1, this.lightAt() * 1.5);

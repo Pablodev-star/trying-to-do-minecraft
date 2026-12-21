@@ -1,5 +1,6 @@
 // HUD and every GUI screen (inventory, crafting, furnace, chest, creative, trading, menus).
 import { ITEMS, I, BLOCKS, matchRecipe, SMELTING, fuelTime, creativeTabs, maxStack, sameKind, copyStack } from './registry.js';
+import { GFX_NAMES } from './gfx.js';
 import { iconFor } from './icons.js';
 import { xpForLevel } from './player.js';
 import { tileCanvas } from './textures.js';
@@ -745,8 +746,9 @@ export class UI {
         <button class="mc-btn" id="o-clouds">Nubes: ${o.clouds ? '3D' : 'NO'}</button>
         <button class="mc-btn" id="o-particles">Partículas: ${o.particles === false ? 'Mínimas' : 'Todas'}</button>
         <button class="mc-btn" id="o-fancy">Gráficos: ${o.fancy ? 'Detallados' : 'Rápidos'}</button>
-        <button class="mc-btn ${o.shaders ? 'on' : ''}" id="o-shaders">Shaders: ${o.shaders ? 'SÍ' : 'NO'}</button>
-        <div class="opt-note">Shaders: sombras, agua con reflejos, plantas que se mueven con el viento, rayos de sol y colores cinematográficos. Necesitan un equipo potente.</div>
+        <button class="mc-btn ${o.gfx ? 'on' : ''}" id="o-shaders">Shaders: ${GFX_NAMES[o.gfx]}</button>
+        <button class="mc-btn" id="o-auto">Resolución dinámica: ${o.gfxAuto === false ? 'NO' : 'SÍ'}</button>
+        <div class="opt-note">Shaders: luz global y reflejos por trazado de rayos (Altos y Ultra), nubes volumétricas, rayos de sol, agua realista y materiales con relieve. La resolución dinámica los adapta a tu equipo.</div>
       </div>
       <button class="mc-btn" id="o-done">Listo</button>`, 'options-menu' + (fromTitle ? ' dirt' : ''));
     const bind = (id, key, after) => {
@@ -760,7 +762,8 @@ export class UI {
     $('#o-clouds', m).onclick = () => { o.clouds = !o.clouds; this.options(back, fromTitle); };
     $('#o-particles', m).onclick = () => { o.particles = o.particles === false; this.options(back, fromTitle); };
     $('#o-fancy', m).onclick = () => { o.fancy = !o.fancy; this.game.remeshAll(); this.options(back, fromTitle); };
-    $('#o-shaders', m).onclick = () => { o.shaders = !o.shaders; if (o.shaders && !this.game.pipeline) { o.shaders = false; this.game.chat('Tu navegador no soporta los shaders.'); } this.game.saveOptions(); this.options(back, fromTitle); };
+$('#o-shaders', m).onclick = () => { o.gfx = this.game.gfx ? (o.gfx + 1) % 4 : 0; if (!this.game.gfx) this.game.chat('Tu navegador no soporta los shaders.'); this.game.gfx?.resetScale(); this.game.saveOptions(); this.options(back, fromTitle); };
+    $('#o-auto', m).onclick = () => { o.gfxAuto = o.gfxAuto === false; if (!o.gfxAuto) this.game.gfx?.resetScale(); this.options(back, fromTitle); };
     $('#o-done', m).onclick = () => { this.game.saveOptions(); back(); };
   }
   death(msg, score) {

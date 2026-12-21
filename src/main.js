@@ -1,8 +1,8 @@
 // Game bootstrap: renderer, title screen, world lifecycle, loop, input and game rules.
 import * as THREE from '../lib/three.module.min.js';
 import { BLOCKS, B, ITEMS, I, SMELTING, SMOKER_OK, fuelTime, copyStack } from './registry.js';
-import { World, worldUniforms, CS, CH, MINY, SOLID, OPAQUE, WATER, WATERLOG } from './world.js';
-import { BIOMES } from './worldgen.js';
+import { World, worldUniforms, opaqueMaterial, translucentMaterial, CS, CH, MINY, SOLID, OPAQUE, WATER, WATERLOG } from './world.js';
+import { BIOMES, biomeColors } from './worldgen.js';
 import { Player } from './player.js';
 import { Mob, ItemEntity, FallingBlock, PrimedTNT, Projectile, EndCrystal, XPOrb, makeItemMesh, MOB_INFO } from './entities.js';
 import { buildModel } from './models.js';
@@ -13,7 +13,8 @@ import { hashString } from './noise.js';
 import { blockBoxesAt } from './shapes.js';
 import { enchLevel, ENCHANTS } from './enchant.js';
 import { brew, potionEffects } from './effects.js';
-import { ShaderPipeline, makeSkyDome, makeFireMaterial, makeFireShell } from './shaders.js';
+import { makeSkyDome, makeFireMaterial, makeFireShell } from './shaders.js';
+import { Gfx, GFX_NAMES } from './gfx.js';
 import { Redstone, DIRS6 } from './redstone.js';
 import { TouchControls, IS_TOUCH } from './touch.js';
 import { migrateSave } from './legacy.js';
@@ -69,7 +70,7 @@ class Game {
     this.flash = 0;
     this.dropGround = [];
     this.buildSky();
-    try { this.pipeline = new ShaderPipeline(this.renderer, worldUniforms); } catch (e) { console.warn('Shaders no disponibles', e); this.pipeline = null; }
+    try { this.gfx = new Gfx(this.renderer, worldUniforms, opaqueMaterial, translucentMaterial); } catch (e) { console.warn('Shaders no disponibles', e); this.gfx = null; }
     this.buildHelpers();
     this.ui = new UI(this);
     this.touchControls = IS_TOUCH ? new TouchControls(this) : null;
@@ -112,7 +113,7 @@ class Game {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = this.handCamera.aspect = w / h;
     this.camera.updateProjectionMatrix(); this.handCamera.updateProjectionMatrix();
-    this.pipeline?.setSize(w, h);
+    this.gfx?.setSize(w, h);
   }
 
   // ---------------------------------------------------------------- sky
@@ -1453,12 +1454,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       const sunDir = new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0.28).normalize();
       const lightDir = sunUp > -0.05 ? sunDir : sunDir.clone().negate();
       U.sunDir.value.copy(lightDir.y < 0.06 ? lightDir.clone().setY(0.06).normalize() : lightDir);
-      if (sunUp > -0.05) {
-        const low = Math.max(0, 1 - sunUp * 3);
-        U.sunColor.value.setRGB(1.0, 0.92 - low * 0.35, 0.8 - low * 0.55).multiplyScalar(Math.min(1, 0.25 + sunUp * 3) * (1 - rain * 0.8));
-      } else U.sunColor.value.setRGB(0.32, 0.38, 0.55).multiplyScalar(Math.min(1, -sunUp * 3) * (1 - rain * 0.8));
       U.hasSky.value = 1;
-      U.shadowStrength.value = 1 - rain * 0.7;
       const cam = this.camera.position;
       this.skyGroup.position.copy(cam);
       this.skyDome.position.copy(cam);
@@ -1478,7 +1474,6 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       this.daylightLevel = 0;
       U.daylight.value = 0;
       U.hasSky.value = 0;
-      U.sunColor.value.setRGB(0, 0, 0);
       // each Nether biome has its own haze; blend towards it as the player moves
       let target = d === 'nether' ? 0x3a0d0d : 0x15101e;
       if (d === 'nether' && this.player) {
@@ -1616,6 +1611,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       pos.setXYZ(i * 2 + 1, x + (snow ? 0.08 : 0.02), y + len, z);
     }
     pos.needsUpdate = true;
+    this.weather.snowing = snow;
     pts.material.color.set(snow ? 0xffffff : 0x9ab8e8);
     pts.material.opacity = (snow ? 0.9 : 0.55) * Math.min(1, rain * 1.5);
     pts.material.linewidth = 1;
@@ -1781,7 +1777,9 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     requestAnimationFrame((t) => this.loop(t));
     let dt = (now - this.last) / 1000;
     this.last = now;
+    this.rawDt = dt;
     if (dt > 0.25) dt = 0.25; // keep the simulation real-time on slow devices (physics is sub-stepped)
+    this.frameDt = dt;
     this.frames++; this.fpsTime += dt;
     if (this.fpsTime >= 1) { this.fps = this.frames; this.frames = 0; this.fpsTime = 0; }
     if (!this.world) return;
@@ -1827,28 +1825,52 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     this.render();
   }
 
+  /** quality of the shaders in use: 0 classic, 1 low, 2 high, 3 ultra */
+  get gfxLevel() { return this.gfx && this.world ? this.options.gfx | 0 : 0; }
+
   render() {
-    const useShaders = this.options.shaders && this.pipeline && this.world;
-    worldUniforms.shaderOn.value = useShaders ? 1 : 0;
-    this.renderer.setRenderTarget(null);
-    this.renderer.clear();
-    if (useShaders) {
-      const center = this.player ? this.player.pos.clone() : this.camera.position.clone();
-      center.set(Math.floor(center.x), Math.floor(center.y), Math.floor(center.z));
-      if (this.dim === 'overworld') {
-        this.shadowFrame = (this.shadowFrame ?? 0) + 1;
-        if (this.shadowFrame % (this.touch ? 3 : 1) === 0) this.pipeline.renderShadows(this.scene, this.world.group, center, worldUniforms.sunDir.value);
-      }
-      const sunPos = this.camera.position.clone().addScaledVector(worldUniforms.sunDir.value, 300);
-      const sunVisible = this.dim === 'overworld' && Math.sin((this.time % 24000) / 24000 * Math.PI * 2) > -0.02;
-      this.pipeline.renderScene(this.scene, this.camera, sunPos, sunVisible && this.weather.rain < 0.5, !!this.player?.headInWater);
-      this.renderer.setRenderTarget(null);
-    } else this.renderer.render(this.scene, this.camera);
-    if (this.player && (this.hand.visible || this.fireOverlay.visible)) {
-      this.renderer.clearDepth();
-      this.handCamera.fov = 70;
-      this.renderer.render(this.handScene, this.handCamera);
+    const q = this.gfxLevel, r = this.renderer, U = worldUniforms;
+    this.gfx?.setQuality(q);
+    if (q !== this.lastGfx) { // looks that depend on the renderer
+      if (!q !== !this.lastGfx && !this.options.fancy && this.world?.chunks.size) this.remeshAll(); // see-through leaves
+      this.lastGfx = q; this.moon.material.color.setScalar(q ? 2.2 : 1); this.handLights ??= this.handScene.children.filter((o) => o.isLight).map((o) => [o, o.intensity]);
     }
+    r.setRenderTarget(null); r.setClearColor(0, 1); r.clear();
+    if (q) {
+      const p = this.player, cam = this.camera.position, sky = this.dim === 'overworld', a = (this.time % 24000) / 24000 * Math.PI * 2;
+      const sun = new THREE.Vector3(Math.cos(a), Math.sin(a), 0.28).normalize(), l = this.world.getLight(Math.floor(cam.x), Math.floor(cam.y), Math.floor(cam.z)), open = sky ? (l >> 4) / 15 : 0;
+      this.eyeSky = (this.eyeSky ?? open) + (open - (this.eyeSky ?? open)) * Math.min(1, this.frameDt * 2.5);
+      const held = Math.max(...[p?.heldItem()?.id, p?.offhand?.id].map((id) => (id < 1024 ? BLOCKS[id]?.light ?? 0 : 0)), 0) / 15, soul = /soul|warped/.test(BLOCKS[p?.heldItem()?.id]?.name ?? '');
+      const actors = new Set(this.entities.map((e) => e.mesh)); if (this.playerModel?.root.visible) actors.add(this.playerModel.root);
+      const ph = Math.floor((this.time + 6000) / 24000) % 8, daylit = Math.max(0, Math.min(1, sun.y * 4 + 0.3)) * (1 - this.weather.rain * 0.6);
+      this.sun.visible = false; this.skyDome.visible = false; this.clouds.mesh.visible = false;
+      this.particles.mesh.material.color.setScalar(sky ? 0.7 + 2.6 * daylit * this.eyeSky : 1.2); this.precip.material.color.set(this.weather.snowing ? 0xffffff : 0x9ab8e8).multiplyScalar(0.12 + 1.5 * daylit);
+      const biome = p?.headInWater ? biomeColors(this.world.biomeAt(Math.floor(cam.x), Math.floor(cam.z))).water : 0x3f76e4; U.waterTint?.value.set(biome);
+      this.gfx.render(this.scene, {
+        world: this.world, group: this.world.group, actors, camera: this.camera, sky, end: this.dim === 'end', sunY: sun.y, trueSun: sun, moon: Math.abs(ph - 4) / 4, flash: sky ? this.flash : 0, underwater: !!p?.headInWater, inLava: !!p?.headInLava,
+        drift: this.clouds.drift, clouds: this.options.clouds, eyeSky: this.eyeSky, held: new THREE.Vector3(...(soul ? [0.3, 1.1, 1.4] : [1.7, 0.95, 0.42])).multiplyScalar(held * 1.3), dt: this.frameDt, radius: (p ? this.options.renderDistance : 5) * CS, sunClear: 1,
+      });
+      r.setRenderTarget(null);
+      this.autoScale();
+    } else r.render(this.scene, this.camera);
+    if (this.player && (this.hand.visible || this.fireOverlay.visible)) {
+      r.clearDepth();
+      this.handCamera.fov = 70;
+      r.render(this.handScene, this.handCamera);
+    }
+  }
+
+  /** shaders on a slow machine: lower the internal resolution first, then the quality */
+  autoScale() {
+    if (this.options.gfxAuto === false || document.hidden || !this.running || !this.frameDt) return;
+    const s = this.perf ??= { t: 0, n: 0, slow: 0 }; s.t += this.rawDt; s.n++;
+    if (s.t < 3) return;
+    const fps = s.n / s.t; s.t = s.n = 0;
+    if (fps < 32) s.slow++; else { s.slow = 0; if (fps > 57 && this.gfx.scale < 1 && (s.good = (s.good ?? 0) + 1) > 6) { s.good = 0; this.gfx.scale = Math.min(1, this.gfx.scale + 0.1); this.gfx.resize(); } return; }
+    if (s.slow < 2) return;
+    s.slow = 0; s.good = -20;
+    if (this.gfx.scale > 0.55) { this.gfx.scale = Math.max(0.5, this.gfx.scale - 0.17); this.gfx.resize(); return; }
+    if (fps < 20 && this.options.gfx > 0) { this.options.gfx--; this.gfx.scale = this.options.gfx ? 0.75 : 1; this.gfx.resize(); this.saveOptions(); this.chat(`Tu equipo va justo: calidad de shaders bajada a "${GFX_NAMES[this.options.gfx]}". Puedes cambiarla en Opciones.`); }
   }
 
   // inventory player preview
@@ -2053,8 +2075,8 @@ function drawLogo(c) {
 
 // ---------------------------------------------------------------- storage helpers
 function loadOptions() {
-  const def = { fov: 70, renderDistance: IS_TOUCH ? 4 : 6, sensitivity: 100, volume: 60, guiScale: IS_TOUCH ? (Math.min(innerWidth, innerHeight) < 500 ? 1.5 : 2) : 2, difficulty: 'normal', bobbing: true, clouds: !IS_TOUCH, shaders: false, fancy: false, particles: true };
-  try { return { ...def, ...JSON.parse(localStorage.getItem('mc_options') || '{}') }; } catch { return def; }
+  const def = { fov: 70, renderDistance: IS_TOUCH ? 4 : 6, sensitivity: 100, volume: 60, guiScale: IS_TOUCH ? (Math.min(innerWidth, innerHeight) < 500 ? 1.5 : 2) : 2, difficulty: 'normal', bobbing: true, clouds: !IS_TOUCH, gfx: IS_TOUCH ? 0 : 2, fancy: false, particles: true };
+  try { const o = JSON.parse(localStorage.getItem('mc_options') || '{}'); delete o.shaders; return { ...def, ...o }; } catch { return def; }
 }
 function listWorlds() { try { return JSON.parse(localStorage.getItem('mc_worlds') || '[]').sort((a, b) => b.lastPlayed - a.lastPlayed); } catch { return []; } }
 function saveWorldMeta(meta) {
