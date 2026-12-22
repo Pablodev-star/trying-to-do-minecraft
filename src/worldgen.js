@@ -2,13 +2,17 @@
 import { Simplex, hash3, mulberry32 } from './noise.js';
 import { B, BLOCKS } from './registry.js';
 import { STRUCTURES, mineshaft } from './structures.js';
+import { TerrainV2 } from './terrain.js';
 const BLOCKS_REPLACE = new Set();
 queueMicrotask(() => { for (const b of BLOCKS) if (b.replaceable || b.render === 'cross') BLOCKS_REPLACE.add(b.id); });
 
 export const CS = 16;      // chunk size x/z
-export const CH = 128;     // world height
+export const MINY = -64;   // lowest storable y (bedrock of the Overworld)
+export const CH = 192;     // highest storable y + 1
+export const WH = CH - MINY; // number of stored layers
+export const NH = 128;     // the Nether keeps its own ceiling
 export const SEA = 62;
-export const idx = (x, y, z) => x | (z << 4) | (y << 8);
+export const idx = (x, y, z) => x | (z << 4) | ((y - MINY) << 8);
 
 export const BIOMES = [
   { name: 'Océano', grass: 0x8eb971, foliage: 0x71a74d, water: 0x3f76e4 },          // 0
@@ -37,10 +41,30 @@ export const BIOMES = [
   { name: 'Bosque distorsionado', grass: 0, foliage: 0, water: 0x3f76e4 },         // 23
   { name: 'Valle de almas', grass: 0, foliage: 0, water: 0x3f76e4 },               // 24
   { name: 'Deltas de basalto', grass: 0, foliage: 0, water: 0x3f76e4 },            // 25
+  { name: 'Océano profundo', grass: 0x8eb971, foliage: 0x71a74d, water: 0x3f76e4 }, // 26
+  { name: 'Océano templado', grass: 0x8eb971, foliage: 0x71a74d, water: 0x45adf2 }, // 27
+  { name: 'Río', grass: 0x8eb971, foliage: 0x71a74d, water: 0x3f76e4 },            // 28
+  { name: 'Río helado', grass: 0x80b497, foliage: 0x60a17b, water: 0x3938c9 },     // 29
+  { name: 'Costa rocosa', grass: 0x8ab689, foliage: 0x6da36b, water: 0x3f76e4 },   // 30
+  { name: 'Playa nevada', grass: 0x83b593, foliage: 0x64a278, water: 0x3d57d6 },   // 31
+  { name: 'Picos escarpados', grass: 0x80b497, foliage: 0x60a17b, water: 0x3f76e4 }, // 32
+  { name: 'Picos rocosos', grass: 0x9abe4b, foliage: 0x82ac1e, water: 0x3f76e4 },  // 33
+  { name: 'Laderas nevadas', grass: 0x80b497, foliage: 0x60a17b, water: 0x3f76e4 }, // 34
+  { name: 'Arboleda nevada', grass: 0x80b497, foliage: 0x60a17b, water: 0x3f76e4 }, // 35
+  { name: 'Prado', grass: 0x83bb6d, foliage: 0x63a948, water: 0x0e4ecf },          // 36
+  { name: 'Taiga nevada', grass: 0x80b497, foliage: 0x60a17b, water: 0x3d57d6 },   // 37
+  { name: 'Taiga ancestral', grass: 0x86b87f, foliage: 0x68a55f, water: 0x2d6d77 }, // 38
+  { name: 'Llanura de girasoles', grass: 0x91bd59, foliage: 0x77ab2f, water: 0x3f76e4 }, // 39
+  { name: 'Bosque florido', grass: 0x79c05a, foliage: 0x59ae30, water: 0x3f76e4 }, // 40
+  { name: 'Bosque de abedules ancestral', grass: 0x88bb67, foliage: 0x6ba941, water: 0x3f76e4 }, // 41
+  { name: 'Jungla de bambú', grass: 0x59c93c, foliage: 0x30bb0b, water: 0x14a2c5 }, // 42
+  { name: 'Badlands arboladas', grass: 0x90814d, foliage: 0x9e814d, water: 0x3f76e4 }, // 43
 ];
 
 export class Generator {
-  constructor(seed, dim) {
+  constructor(seed, dim, version = 2) {
+    this.v2 = version >= 2 && dim === 'overworld'; // worlds created before terrain v2 keep their surface
+    this.colCache = new Map();
     this.seed = seed >>> 0;
     this.dim = dim;
     this.n1 = new Simplex(seed);
@@ -63,6 +87,7 @@ export class Generator {
     return [t, h];
   }
   heightInfo(x, z) {
+    if (this.v2) return this.heightInfoV2(x, z);
     const c = this.n1.fbm2(x / 520, z / 520, 4);
     const detail = this.n2.fbm2(x / 70, z / 70, 3);
     const mtn = Math.max(0, this.n3.fbm2(x / 380, z / 380, 4) - 0.15);
@@ -72,12 +97,12 @@ export class Generator {
     const m = mtn * mtn * 160 * Math.max(0, Math.min(1, (c + 0.1) * 3));
     h += m;
     if (hum > 0.35 && t > -0.1 && h > 61 && h < 68 && m < 4) h = 62 + (h - 62) * 0.3; // swamp flats
-    h = Math.floor(Math.min(CH - 8, Math.max(8, h)));
+    h = Math.floor(Math.min(120, Math.max(8, h)));
     const variant = this.n2.fbm2(x / 900 + 300, z / 900 - 200, 2);
     // mushroom islands rise out of deep ocean
     if (c < -0.38 && variant > 0.42) { h = Math.floor(64 + (variant - 0.42) * 40 + detail * 3); return { h, biome: 16, t }; }
     // badlands plateaus with terraces
-    if (t > 0.42 && hum < -0.2 && h >= SEA + 2) { const plat = Math.max(0, this.n3.fbm2(x / 160, z / 160, 3) + 0.2) * 40; h = Math.floor(Math.min(CH - 10, h + Math.floor(plat / 4) * 4)); return { h, biome: 17, t }; }
+    if (t > 0.42 && hum < -0.2 && h >= SEA + 2) { const plat = Math.max(0, this.n3.fbm2(x / 160, z / 160, 3) + 0.2) * 40; h = Math.floor(Math.min(118, h + Math.floor(plat / 4) * 4)); return { h, biome: 17, t }; }
     let biome;
     if (h < SEA - 1) biome = t > 0.4 ? 20 : t < -0.4 ? 21 : 0;
     else if (h <= SEA + 1 && t > -0.45) biome = 1;
@@ -98,14 +123,14 @@ export class Generator {
   }
 
   generate(cx, cz) {
-    const data = new Uint16Array(CS * CS * CH);
+    const data = new Uint16Array(CS * CS * WH);
     const biomes = new Uint8Array(CS * CS);
     if (this.dim === 'nether') this.genNether(cx, cz, data, biomes);
     else if (this.dim === 'end') this.genEnd(cx, cz, data, biomes);
     else this.genOverworld(cx, cz, data, biomes);
     let meta = null;
     if (this.pendingMeta?.length) {
-      meta = new Uint8Array(CS * CS * CH);
+      meta = new Uint8Array(CS * CS * WH);
       for (const [pcx, pcz, i, m] of this.pendingMeta) if (pcx === cx && pcz === cz) meta[i] = m;
       this.pendingMeta = [];
     }
@@ -115,6 +140,7 @@ export class Generator {
   // ------------------------------------------------------------ overworld
   genOverworld(cx, cz, data, biomes) {
     const x0 = cx * CS, z0 = cz * CS;
+    if (this.v2) { this.genOverworldV2(cx, cz, data, biomes); return; }
     const heights = new Int16Array(256);
     for (let z = 0; z < CS; z++) for (let x = 0; x < CS; x++) {
       const wx = x0 + x, wz = z0 + z;
@@ -122,10 +148,10 @@ export class Generator {
       heights[x | (z << 4)] = h;
       biomes[x | (z << 4)] = biome;
       const r = hash3(this.seed, wx, 0, wz);
-      for (let y = 0; y <= Math.max(h, SEA); y++) {
+      for (let y = MINY; y <= Math.max(h, SEA); y++) {
         let id = 0;
-        if (y === 0 || (y < 4 && r * 4 > y)) id = B.bedrock;
-        else if (y < h - 4) id = y < 12 + Math.floor(r * 4) ? B.deepslate : B.stone;
+        if (y === MINY || (y < MINY + 4 && r * 4 > y - MINY)) id = B.bedrock;
+        else if (y < h - 4) id = y < Math.floor(r * 8) ? B.deepslate : B.stone;
         else if (biome === 17 && y <= h) {
           // badlands: red sand on top, coloured terracotta bands below
           const bands = [B.terracotta, B.orange_terracotta, B.terracotta, B.yellow_terracotta, B.red_terracotta, B.terracotta, B.brown_terracotta, B.white_terracotta, B.light_gray_terracotta, B.terracotta];
@@ -155,61 +181,13 @@ export class Generator {
       }
       if ((biome === 7 || biome === 19) && h >= SEA) data[idx(x, h + 1, z)] = B.snow;
     }
-    // caves
-    for (let z = 0; z < CS; z++) for (let x = 0; x < CS; x++) {
-      const wx = x0 + x, wz = z0 + z;
-      const h = heights[x | (z << 4)];
-      const top = Math.min(h, CH - 2);
-      for (let y = 1; y <= top; y++) {
-        const i = idx(x, y, z);
-        const id = data[i];
-        if (id === B.bedrock || id === B.water || id === 0) continue;
-        if (y > h - 4 && h <= SEA + 1) continue; // don't breach sea floor/coast
-        const a = this.cave1.noise3(wx / 48, y / 28, wz / 48);
-        const b = this.cave2.noise3(wx / 48, y / 28, wz / 48);
-        let carve = a * a + b * b < 0.007;
-        if (!carve && y < 50) {
-          const c = this.cave3.noise3(wx / 70, y / 30, wz / 70);
-          carve = c > 0.62 - (50 - y) * 0.002;
-        }
-        if (carve) data[i] = y < 11 ? B.lava : 0;
-      }
-    }
-    // ores and stone variants
-    const rng = mulberry32((this.seed ^ (cx * 341873128712 + cz * 132897987541)) >>> 0);
-    const vein = (id, count, size, minY, maxY, replace = B.stone) => {
-      for (let i = 0; i < count; i++) {
-        let x = (rng() * 16) | 0, y = minY + ((rng() * (maxY - minY)) | 0), z = (rng() * 16) | 0;
-        for (let k = 0; k < size; k++) {
-          if (x >= 0 && x < 16 && z >= 0 && z < 16 && y > 0 && y < CH && data[idx(x, y, z)] === replace) data[idx(x, y, z)] = id;
-          const d = (rng() * 6) | 0;
-          if (d === 0) x++; else if (d === 1) x--; else if (d === 2) y++; else if (d === 3) y--; else if (d === 4) z++; else z--;
-        }
-      }
-    };
-    vein(B.granite, 2, 30, 1, 80); vein(B.diorite, 2, 30, 1, 80); vein(B.andesite, 2, 30, 1, 80);
-    vein(B.dirt, 3, 24, 1, 80); vein(B.gravel, 3, 24, 1, 80);
-    vein(B.coal_ore, 18, 12, 5, 128); vein(B.iron_ore, 14, 8, 1, 64); vein(B.copper_ore, 8, 9, 20, 96);
-    vein(B.gold_ore, 3, 7, 1, 32); vein(B.redstone_ore, 7, 7, 1, 16); vein(B.lapis_ore, 2, 6, 1, 32);
-    vein(B.diamond_ore, 2, 6, 1, 16);
-    vein(B.deepslate_diamond_ore, 2, 6, 1, 14, B.deepslate); vein(B.deepslate_iron_ore, 4, 8, 1, 14, B.deepslate);
-    vein(B.deepslate_gold_ore, 2, 7, 1, 14, B.deepslate); vein(B.deepslate_redstone_ore, 4, 7, 1, 14, B.deepslate); vein(B.deepslate_lapis_ore, 1, 6, 1, 14, B.deepslate);
-    if (biomes[0] === 17) vein(B.gold_ore, 6, 8, 30, 80);
-    // amethyst geode
-    if (rng() < 0.03) {
-      const gx = 4 + ((rng() * 8) | 0), gy = 15 + ((rng() * 20) | 0), gz = 4 + ((rng() * 8) | 0);
-      for (let dx = -5; dx <= 5; dx++) for (let dy = -5; dy <= 5; dy++) for (let dz = -5; dz <= 5; dz++) {
-        const x = gx + dx, y = gy + dy, z = gz + dz;
-        if (x < 0 || x > 15 || z < 0 || z > 15 || y < 2) continue;
-        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (d > 5) continue;
-        data[idx(x, y, z)] = d > 4.3 ? B.smooth_basalt : d > 3.6 ? B.calcite : d > 2.8 ? B.amethyst_block : 0;
-        if (d <= 2.8 && d > 2 && rng() < 0.15) data[idx(x, y, z)] = B.amethyst_cluster;
-      }
-    }
-    if (biomes[0] === 8) vein(B.emerald_ore, 4, 1, 4, 32);
+    this.undergroundV2(cx, cz, data, heights, biomes);
     // features (trees etc) from this and neighbouring chunks
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) this.featuresOverworld(cx + dx, cz + dz, cx, cz, data);
+    this.placeLate(cx, cz, data);
+  }
+
+  placeLate(cx, cz, data) {
     this.placeVillages(cx, cz, data);
     this.placeStructures(cx, cz, data);
     mineshaft(this, cx, cz, this.clipSetter(cx, cz, data, true), data, idx, CS);
@@ -222,7 +200,7 @@ export class Generator {
     const ox = cx * CS, oz = cz * CS;
     const set = (wx, wy, wz, id, force = false) => {
       const x = wx - ox, z = wz - oz;
-      if (x < 0 || x >= 16 || z < 0 || z >= 16 || wy <= 0 || wy >= CH) return;
+      if (x < 0 || x >= 16 || z < 0 || z >= 16 || wy <= MINY || wy >= CH) return;
       const i = idx(x, wy, z);
       const cur = data[i];
       if (force || cur === 0 || cur === B.short_grass || cur === B.snow || cur === B.oak_leaves || cur === B.birch_leaves || cur === B.spruce_leaves || cur === B.jungle_leaves || cur === B.acacia_leaves) data[i] = id;
@@ -373,7 +351,7 @@ export class Generator {
     const ox = cx * CS, oz = cz * CS;
     return (wx, wy, wz, id, meta = 0) => {
       const x = wx - ox, z = wz - oz;
-      if (x < 0 || x >= 16 || z < 0 || z >= 16 || wy <= 0 || wy >= CH) return;
+      if (x < 0 || x >= 16 || z < 0 || z >= 16 || wy <= MINY || wy >= CH) return;
       const i = idx(x, wy, z);
       if (undergroundOnly && (data[i] === B.water || data[i] === B.lava || data[i] === B.bedrock)) return;
       data[i] = id;
@@ -391,12 +369,12 @@ export class Generator {
       const { biome, h } = this.heightInfo(x, z);
       let type = null;
       if (biome === 6) type = 'desert_temple';
-      else if (biome === 9) type = 'jungle_temple';
-      else if (biome === 7 || biome === 19) type = 'igloo';
+      else if (biome === 9 || biome === 42) type = 'jungle_temple';
+      else if (biome === 7 || biome === 19 || biome === 37) type = 'igloo';
       else if (biome === 11 || biome === 18) type = 'witch_hut';
-      else if (biome === 0 || biome === 20 || biome === 21) type = 'shipwreck';
-      else if ([2, 3, 4, 5, 10, 14].includes(biome)) type = r() < 0.55 ? 'outpost' : 'ruined_portal';
-      else if (biome !== 1) type = 'ruined_portal';
+      else if ([0, 20, 21, 26, 27].includes(biome)) type = 'shipwreck';
+      else if ([2, 3, 4, 5, 10, 14, 36, 38, 39, 40, 41].includes(biome)) type = r() < 0.55 ? 'outpost' : 'ruined_portal';
+      else if (![1, 28, 29, 30, 31, 32, 34].includes(biome)) type = 'ruined_portal';
       if (type) st = { type, x, z, y: type === 'shipwreck' ? Math.max(20, h + 1) : h + 1, seed: (r() * 1e9) | 0 };
     } else if (this.dim === 'nether' && r() < 0.6) {
       for (let y = 40; y < 90; y++) { st = { type: 'bastion', x, z, y: 34 + Math.floor(r() * 20), seed: (r() * 1e9) | 0 }; break; }
@@ -432,7 +410,7 @@ export class Generator {
     if (r() < 0.7) {
       const x = gx * 320 + 60 + Math.floor(r() * 200), z = gz * 320 + 60 + Math.floor(r() * 200);
       const info = this.heightInfo(x, z);
-      if ([2, 6, 10, 3].includes(info.biome) && info.h > SEA && info.h < 85) {
+      if ([2, 6, 10, 3, 36, 39].includes(info.biome) && info.h > SEA && info.h < 92) {
         const desert = info.biome === 6;
         const buildings = [];
         const slots = [[13, 0], [-13, 0], [0, 13], [0, -13], [13, 13], [-13, -13], [13, -13], [-13, 13], [26, 0], [0, 26]];
@@ -463,7 +441,7 @@ export class Generator {
       if (Math.abs(v.x - ox) > 60 || Math.abs(v.z - oz) > 60) continue;
       const set = (wx, wy, wz, id, meta = 0) => {
         const x = wx - ox, z = wz - oz;
-        if (x < 0 || x >= 16 || z < 0 || z >= 16 || wy <= 0 || wy >= CH) return;
+        if (x < 0 || x >= 16 || z < 0 || z >= 16 || wy <= MINY || wy >= CH) return;
         data[idx(x, wy, z)] = id;
         if (meta) (this.pendingMeta ??= []).push([cx, cz, idx(x, wy, z), meta]);
       };
@@ -567,7 +545,7 @@ export class Generator {
       const fx = cx + dcx, fz = cz + dcz;
       const r = mulberry32((this.seed ^ (fx * 4517 + fz * 7703 + 991)) >>> 0);
       if (r() > 0.06) continue;
-      const x = fx * CS + 4 + Math.floor(r() * 8), z = fz * CS + 4 + Math.floor(r() * 8), y = 14 + Math.floor(r() * 26);
+      const x = fx * CS + 4 + Math.floor(r() * 8), z = fz * CS + 4 + Math.floor(r() * 8), y = this.v2 ? -48 + Math.floor(r() * 92) : 14 + Math.floor(r() * 26);
       if (this.heightInfo(x, z).h < y + 8) continue;
       const mob = Math.floor(r() * 3);
       const ox = cx * CS, oz = cz * CS;
@@ -632,12 +610,12 @@ export class Generator {
       const nb = bn > 0.3 ? 24 : bn < -0.3 ? 25 : bn2 > 0.25 ? 22 : bn2 < -0.25 ? 23 : 12;
       biomes[x | (z << 4)] = nb;
       const soul = nb === 24;
-      for (let y = 0; y < CH; y++) {
+      for (let y = 0; y < NH; y++) {
         let id = 0;
-        if (y === 0 || y === CH - 1 || (y < 4 && hash3(this.seed, wx, y, wz) < 0.5) || (y > CH - 5 && hash3(this.seed, wx, y, wz) < 0.5)) id = B.bedrock;
+        if (y === 0 || y === NH - 1 || (y < 4 && hash3(this.seed, wx, y, wz) < 0.5) || (y > NH - 5 && hash3(this.seed, wx, y, wz) < 0.5)) id = B.bedrock;
         else {
           let d = this.n1.fbm3(wx / 60, y / 36, wz / 60, 2) + this.n2.noise3(wx / 18, y / 14, wz / 18) * 0.25;
-          const edge = Math.max(0, (24 - y) / 24, (y - (CH - 24)) / 24);
+          const edge = Math.max(0, (24 - y) / 24, (y - (NH - 24)) / 24);
           d += edge * 1.2 - 0.05;
           if (d > 0) id = B.netherrack;
           else if (y <= 31) id = B.lava;
@@ -645,12 +623,12 @@ export class Generator {
         data[idx(x, y, z)] = id;
       }
       // surface decorations
-      for (let y = 1; y < CH - 1; y++) {
+      for (let y = 1; y < NH - 1; y++) {
         const i = idx(x, y, z);
         if (data[i] === B.netherrack && data[idx(x, y + 1, z)] === 0) {
           const r = hash3(this.seed, wx, y, wz);
           const nb = biomes[x | (z << 4)];
-          if (soul) { data[i] = r < 0.5 ? B.soul_sand : B.soul_soil; if (r < 0.01 && y > 32) for (let k = 1; k < 6; k++) if (y + k < CH - 1 && !data[idx(x, y + k, z)]) data[idx(x, y + k, z)] = B.bone_block; }
+          if (soul) { data[i] = r < 0.5 ? B.soul_sand : B.soul_soil; if (r < 0.01 && y > 32) for (let k = 1; k < 6; k++) if (y + k < NH - 1 && !data[idx(x, y + k, z)]) data[idx(x, y + k, z)] = B.bone_block; }
           else if (nb === 22 && y > 31) { data[i] = B.crimson_nylium; const above = idx(x, y + 1, z); if (r < 0.15) data[above] = B.crimson_roots; else if (r < 0.2) data[above] = B.crimson_fungus; else if (r < 0.215) this.netherTree(data, x, y + 1, z, false); }
           else if (nb === 23 && y > 31) { data[i] = B.warped_nylium; const above = idx(x, y + 1, z); if (r < 0.15) data[above] = B.warped_roots; else if (r < 0.2) data[above] = B.warped_fungus; else if (r < 0.215) this.netherTree(data, x, y + 1, z, true); }
           else if (nb === 25) data[i] = r < 0.55 ? B.basalt : r < 0.85 ? B.blackstone : B.magma_block;
@@ -670,7 +648,7 @@ export class Generator {
       for (let i = 0; i < count; i++) {
         let x = (rng() * 16) | 0, y = minY + ((rng() * (maxY - minY)) | 0), z = (rng() * 16) | 0;
         for (let k = 0; k < size; k++) {
-          if (x >= 0 && x < 16 && z >= 0 && z < 16 && y > 0 && y < CH && data[idx(x, y, z)] === B.netherrack) data[idx(x, y, z)] = id;
+          if (x >= 0 && x < 16 && z >= 0 && z < 16 && y > 0 && y < NH && data[idx(x, y, z)] === B.netherrack) data[idx(x, y, z)] = id;
           const d = (rng() * 6) | 0;
           if (d === 0) x++; else if (d === 1) x--; else if (d === 2) y++; else if (d === 3) y--; else if (d === 4) z++; else z--;
         }
@@ -697,10 +675,10 @@ export class Generator {
   netherTree(data, x, y, z, warped) {
     const h = 4 + ((hash3(this.seed, x, y, z) * 6) | 0);
     const stem = warped ? B.warped_stem : B.crimson_stem, wart = warped ? B.warped_wart_block : B.nether_wart_block;
-    for (let k = 0; k < h; k++) if (y + k < CH - 2) data[idx(x, y + k, z)] = stem;
+    for (let k = 0; k < h; k++) if (y + k < NH - 2) data[idx(x, y + k, z)] = stem;
     for (let dy = h - 3; dy <= h; dy++) for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
       const xx = x + dx, zz = z + dz, yy = y + dy;
-      if (xx < 0 || xx > 15 || zz < 0 || zz > 15 || yy >= CH - 1) continue;
+      if (xx < 0 || xx > 15 || zz < 0 || zz > 15 || yy >= NH - 1) continue;
       const r = Math.abs(dx) + Math.abs(dz);
       if (r > (dy === h ? 1 : 3)) continue;
       if (data[idx(xx, yy, zz)]) continue;
@@ -765,5 +743,7 @@ export class Generator {
     return out;
   }
 }
+
+Object.assign(Generator.prototype, TerrainV2);
 
 export function biomeColors(biome) { return BIOMES[biome] ?? BIOMES[2]; }

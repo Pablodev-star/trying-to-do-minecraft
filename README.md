@@ -52,13 +52,13 @@ En el inventario: clic izquierdo para coger o dejar, clic derecho para la mitad 
 ## Contenido
 
 - **Modos**: supervivencia, creativo, extremo (una sola vida) y espectador.
-- **Mundo**: terreno infinito por chunks con 12 biomas (llanura, bosque, abedules, taiga, desierto, nieve, montañas, jungla, sabana, pantano, océano y playa). También hay cuevas, lava profunda, menas (carbón, hierro, cobre, oro, redstone, lapislázuli, diamante, esmeralda), árboles de 5 tipos, flores, cactus, caña de azúcar y calabazas. Incluye una fortaleza con el portal del End.
+- **Mundo**: terreno infinito por chunks con más de 35 biomas (llanura, bosque, abedules, taiga, desierto, nieve, montañas, jungla, sabana, pantano, océano y playa). También hay cuevas, lava profunda, menas (carbón, hierro, cobre, oro, redstone, lapislázuli, diamante, esmeralda), árboles de 5 tipos, flores, cactus, caña de azúcar y calabazas. Incluye una fortaleza con el portal del End.
 - **Dimensiones**:
   - **Nether**: portal de obsidiana encendido con mechero. Tiene océano de lava, piedra luminosa, cuarzo, arena de almas, escombros ancestrales y puentes de fortaleza.
   - **End**: se llega con 12 ojos de ender en el marco del portal. Tiene isla, pilares de obsidiana, cristales, el dragón (jefe con barra de vida) y portal de salida.
 - **Iluminación**: luz del cielo y de bloques que se propaga (antorchas, lava, piedra luminosa...), oclusión ambiental, ciclo día/noche con sol, luna, estrellas y nubes, y niebla.
 - **Supervivencia**: vida, hambre y saturación, regeneración, ahogamiento, daño por caída, lava, fuego y cactus. También armadura con durabilidad, experiencia y niveles, muerte con pantalla de reaparición, camas (dormir y punto de reaparición) y tótem.
-- **Bloques e ítems**: más de 300. Incluye herramientas de 6 materiales con niveles de minado y velocidades, armaduras de 6 materiales, comida, arco y flechas, cubos (agua, lava, leche), bolas de nieve, huevos, perlas de ender, tijeras, azada y polvo de hueso.
+- **Bloques e ítems**: más de 900. Incluye herramientas de 6 materiales con niveles de minado y velocidades, armaduras de 6 materiales, comida, arco y flechas, cubos (agua, lava, leche), bolas de nieve, huevos, perlas de ender, tijeras, azada y polvo de hueso.
 - **Crafteo**: cuadrícula 2x2 y mesa 3x3 con recetas con forma, sin forma y reflejadas. Además, horno con combustible y experiencia, cofres, comercio con aldeanos e inventario creativo con pestañas y búsqueda.
 - **Mobs** (19 tipos, con IA):
   - **Pasivos**: cerdo, vaca, oveja (esquilar y lana de colores), gallina (pone huevos), lobo (domesticable) y caballo.
@@ -71,7 +71,7 @@ En el inventario: clic izquierdo para coger o dejar, clic derecho para la mitad 
 
 ## Novedades
 
-- **Shaders** (Opciones → Shaders, empiezan apagados): sombras del sol y la luna, hojas y plantas que se mueven con el viento, agua con olas, reflejos y brillo del sol, luz cálida de antorchas, bruma iluminada por el sol, bloom, rayos de sol, tono cinematográfico y viñeta. Son exigentes: en móviles o equipos modestos pueden ir lentos.
+- **Shaders** (Opciones → Shaders: No / Bajos / Altos / Ultra): ver la sección siguiente.
 - **Gráficos Rápidos/Detallados** (hojas con o sin caras interiores).
 - **Clima**: lluvia, nieve en biomas fríos y tormentas con relámpagos; la lluvia no atraviesa techos y apaga el ardor de los zombis. Comando `/weather clear|rain|thunder`.
 - **Aldeas** con casas, pozo, caminos, granjas, faroles, aldeanos y gólem de hierro (`/locate village`).
@@ -90,6 +90,28 @@ En el inventario: clic izquierdo para coger o dejar, clic derecho para la mitad 
 - **Mundo**: bosque oscuro, cerezos, campos de hongos, badlands, manglar, picos de hielo, océanos cálido y helado; en el Nether, bosques carmesí y distorsionado, valle de almas y deltas de basalto; pizarra profunda y geodas de amatista.
 - **Estructuras**: templos del desierto y la jungla, iglús, cabañas de bruja, barcos hundidos, portales en ruinas, torres de bandidos, minas abandonadas, bastiones, fortalezas ampliadas y ciudades del End con élitros.
 - **Mobs**: zorros, conejos, gatos, loros, pandas, abejas, cabras, ranas, tortugas, osos polares, llamas, calamares, peces y delfines; variantes de zombi y esqueleto; y criaturas de diseño propio: espectro nocturno, bandidos, anguila abisal, centinela de púrpur, trasgo de ceniza (trueque de oro), jabalí infernal, zancudo de lava, esqueleto calcinado y el jefe **Coloso de ceniza** (arena de almas en T + 3 cráneos calcinados).
+
+## Shaders con trazado de rayos
+
+En ordenador vienen en **Altos**; en móvil, apagados. Se cambian en Opciones.
+
+- **Trazado de rayos** (Altos y Ultra): los rayos recorren una copia 3D de los bloques cercanos en la GPU. Dan luz global (la luz rebota y tiñe lo que hay al lado, y el magma o la piedra luminosa iluminan de verdad) y reflejos exactos en agua, metales, cristal, piedra pulida y charcos.
+- **Rayos de sol volumétricos**: la luz se cuela entre las hojas, las nubes y bajo el agua.
+- **Nubes volumétricas** con la silueta de bloques de siempre, que proyectan sombra y se cierran cuando llueve.
+- **Agua**: olas, refracción, absorción por profundidad, espuma en la orilla, cáusticas y visión correcta desde debajo de la superficie.
+- **Materiales**: las texturas se repintan en alta resolución con relieve, brillo y metalicidad según el material; hojas translúcidas y suelo mojado con charcos.
+- Atmósfera física, sombras suaves, estrellas y Vía Láctea, adaptación del ojo a la oscuridad y bloom.
+- **Resolución dinámica**: si el equipo va justo, baja primero la resolución interna y luego la calidad.
+
+## Mundo profundo
+
+Los mundos nuevos van de Y -64 a 191, con el mar en Y 62. Los mundos guardados antes conservan su relieve y ganan profundidad en las zonas sin modificar.
+
+- **Terreno**: cordilleras, laderas y arboledas nevadas, prados, ríos, costas rocosas, océanos profundos, taigas y abedulares ancestrales, jungla de bambú y más.
+- **Subsuelo**: cavernas enormes, túneles, barrancos, acuíferos, pizarra profunda y menas repartidas por altura.
+- **Biomas de cueva**: cuevas frondosas, cuevas de espeleotemas y la oscuridad profunda.
+- **Bloques nuevos**: familias completas de madera, muros, trampillas, puertas y botones, cobre que se oxida, toba, hormigón, terracota esmaltada, velas, corales, plantas dobles, discos y tocadiscos, faro, cofre de ender, caja de shulker, hoguera, etc.
+- **Ítems nuevos**: tridente, ballesta, escudo, maza, carga de viento, catalejo, brújula de recuperación y huevos de todos los mobs, entre otros.
 
 ## Más detalle visual
 
@@ -114,13 +136,19 @@ index.html, style.css
 lib/three.module.min.js   Three.js r160 (MIT)
 src/main.js       bucle de juego, menús, reglas, portales, explosiones, spawneo, guardado
 src/world.js      chunks, luz, mallado, fluidos, ticks aleatorios
-src/shaders.js    shaders del mundo, fuego animado, sombras y post-procesado
+src/shaders.js    aspecto clásico del mundo y fuego animado
+src/gfx.js        motor de los shaders: pasadas, vóxeles, sombras, post-procesado
+src/gfxmat.js     materiales (terreno, agua, cristal, mobs) y texturas en alta resolución
+src/gfxglsl.js    librería GLSL: trazado de rayos, nubes, agua, atmósfera
 src/clouds.js     nubes 3D de bloques
 src/ambient.js    partículas ambientales y efectos del jugador
 src/shapes.js     formas de losas, escaleras, vallas, puertas...
 src/worldgen.js   generación del Overworld, el Nether y el End
+src/terrain.js    relieve, cuevas, menas y vegetación de los mundos nuevos
 src/registry.js   bloques, ítems, recetas, fundición
-src/textures.js   texturas procedurales (atlas + sprites)
+src/content.js    bloques, ítems y recetas de la ampliación
+src/blocklogic.js plantas, oxidación, puertas, hogueras, tocadiscos...
+src/textures.js, src/textures2.js   texturas procedurales (atlas + sprites)
 src/player.js     jugador: movimiento, supervivencia, minado, uso de ítems
 src/entities.js   mobs e IA, ítems, proyectiles, TNT, bloques que caen
 src/models.js     modelos de cajas de los mobs

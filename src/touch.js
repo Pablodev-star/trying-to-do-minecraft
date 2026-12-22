@@ -161,7 +161,7 @@ export class TouchControls {
     const held = g.player.heldItem();
     const it = held ? g.itemDef(held.id) : null;
     // food / bow: hold to use; otherwise hold to mine (or keep attacking)
-    if (it && (it.food || it.toolType === 'bow')) { L.use = true; g.player.placeCooldown = 0; g.player.use(); g.mouse.right = true; }
+    if (it && (it.food || ['bow', 'crossbow', 'trident', 'shield'].includes(it.toolType) || it.name === 'spyglass')) { L.use = true; g.player.placeCooldown = 0; g.player.use(); g.mouse.right = true; }
     else { g.player.attack(); g.mouse.left = true; }
   }
 

@@ -1,13 +1,14 @@
 // Chunk storage, lighting, meshing, fluids and random ticks.
 import * as THREE from '../lib/three.module.min.js';
 import { BLOCKS, B, BLOCK_LIMIT } from './registry.js';
-import { Generator, CS, CH, SEA, idx, biomeColors } from './worldgen.js';
+import { Generator, CS, CH, MINY, WH, SEA, idx, biomeColors } from './worldgen.js';
 import { atlasCanvas, tileUV, hex } from './textures.js';
 import { mulberry32 } from './noise.js';
 import { shapeBoxes, rotateBox, blockBoxesAt } from './shapes.js';
 import { chunkShaders } from './shaders.js';
+import { checkSupport, hasOwnSupport, randomGrow, growTree } from './blocklogic.js';
 
-export { CS, CH, SEA };
+export { CS, CH, MINY, WH, SEA };
 const PW = CS + 2; // padded width
 
 // ---------------------------------------------------------------- shared material
@@ -26,12 +27,9 @@ export const worldUniforms = {
   fogNear: { value: 40 },
   fogFar: { value: 90 },
   time: { value: 0 },
-  shaderOn: { value: 0 },
   shadowMap: { value: null },
   shadowMatrix: { value: new THREE.Matrix4() },
-  shadowStrength: { value: 1 },
   sunDir: { value: new THREE.Vector3(0.3, 1, 0.2).normalize() },
-  sunColor: { value: new THREE.Color(1, 0.95, 0.85) },
   skyColor: { value: new THREE.Color(0x78a7ff) },
   cameraPos: { value: new THREE.Vector3() },
   rain: { value: 0 },
@@ -42,15 +40,19 @@ export const opaqueMaterial = new THREE.ShaderMaterial({ uniforms: worldUniforms
 export const translucentMaterial = new THREE.ShaderMaterial({ uniforms: worldUniforms, vertexShader: trn.vert, fragmentShader: trn.frag, transparent: true, depthWrite: false, side: THREE.DoubleSide });
 
 // ---------------------------------------------------------------- block flags tables (fast lookup)
+const OWN_SUPPORT = new Uint8Array(BLOCK_LIMIT); for (const b of BLOCKS) OWN_SUPPORT[b.id] = hasOwnSupport(b) ? 1 : 0;
 const OPAQUE = new Uint8Array(BLOCK_LIMIT), SOLID = new Uint8Array(BLOCK_LIMIT), EMIT = new Uint8Array(BLOCK_LIMIT), ATTEN = new Uint8Array(BLOCK_LIMIT);
+const WATERLOG = new Uint8Array(BLOCK_LIMIT), WATER = new Uint8Array(BLOCK_LIMIT); // plants that live in water / anything that counts as water
 for (const b of BLOCKS) {
   OPAQUE[b.id] = b.opaque ? 1 : 0;
   SOLID[b.id] = b.solid ? 1 : 0;
   EMIT[b.id] = b.light;
-  ATTEN[b.id] = b.opaque ? 15 : (b.name === 'water' || b.name.endsWith('_leaves') || b.name === 'ice' || b.name === 'cobweb') ? 2 : b.name === 'lava' ? 15 : 1;
+  WATERLOG[b.id] = b.waterlog ? 1 : 0;
+  WATER[b.id] = b.waterlog || b.name === 'water' ? 1 : 0;
+  ATTEN[b.id] = b.opaque ? 15 : (b.name === 'water' || b.waterlog || b.leaves || b.name === 'ice' || b.name === 'cobweb') ? 2 : b.name === 'lava' ? 15 : 1;
 }
 ATTEN[B.lava] = 15;
-export { OPAQUE, SOLID };
+export { OPAQUE, SOLID, EMIT, WATER, WATERLOG };
 
 const FACES = [
   // dir, normal, corners (unit cube), uv corner order, face shade
@@ -67,6 +69,11 @@ const AO_CURVE = [0.45, 0.62, 0.8, 1.0];
 let UVROT = 0;
 const WHITE = [1, 1, 1];
 const wireTint = [1, 0, 0];
+const FULL_BOX = [0, 0, 0, 1, 1, 1];
+const SECTIONS = [[MINY, 0], [0, 48], [48, CH + 1]];
+const SCRATCH = { P: new Uint16Array(PW * PW * (WH + 1)), L: new Uint8Array(PW * PW * (WH + 1)), M: new Uint8Array(PW * PW * (WH + 1)) };
+export const FIXED_TINT = { foliage_spruce: [0.38, 0.6, 0.38], foliage_dark_oak: [0.33, 0.55, 0.2], foliage_mangrove: [0.55, 0.69, 0.15], foliage_birch: [0.5, 0.65, 0.33] };
+const DOOR_TEX = { oak_door: ['door_top', 'door_bottom'], iron_door: ['iron_door_top', 'iron_door_bottom'] };
 
 // facing6 meta -> face index of the front (0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z)
 const FRONT6 = [3, 2, 5, 4, 1, 0];
@@ -92,8 +99,8 @@ class Chunk {
   constructor(cx, cz, data, biomes, meta) {
     this.cx = cx; this.cz = cz;
     this.data = data; this.biomes = biomes;
-    this.meta = meta ?? new Uint8Array(CS * CS * CH);
-    this.light = new Uint8Array(CS * CS * CH); // sky<<4 | block
+    this.meta = meta ?? new Uint8Array(CS * CS * WH);
+    this.light = new Uint8Array(CS * CS * WH); // sky<<4 | block
     this.lightDirty = true;
     this.meshDirty = true;
     this.meshes = [];
@@ -102,11 +109,12 @@ class Chunk {
 }
 
 export class World {
-  constructor(game, dim, seed, saved) {
+  constructor(game, dim, seed, saved, genVersion = 2) {
     this.game = game;
     this.dim = dim;
     this.seed = seed;
-    this.gen = new Generator(seed + (dim === 'nether' ? 1000 : dim === 'end' ? 2000 : 0), dim);
+    this.minY = dim === 'overworld' ? MINY : 0; // lowest layer that can hold blocks
+    this.gen = new Generator(seed + (dim === 'nether' ? 1000 : dim === 'end' ? 2000 : 0), dim, genVersion);
     this.chunks = new Map();
     this.saved = saved ?? {}; // key -> {d, m} RLE strings
     this.tiles = new Map();   // "x,y,z" -> tile entity
@@ -117,6 +125,7 @@ export class World {
     this.hasSky = dim === 'overworld';
     this.listeners = [];
     this.spawners = new Set();
+    this.leafDecay = genVersion >= 2 && dim === 'overworld'; // older worlds did not mark hand-placed leaves
   }
   key(cx, cz) { return cx + ',' + cz; }
   getChunk(cx, cz) { return this.chunks.get(cx + ',' + cz); }
@@ -128,12 +137,12 @@ export class World {
     const g = this.gen.generate(cx, cz);
     let meta = g.meta ?? null;
     const sv = this.saved[k];
-    if (sv) { g.data.set(rleDecode(sv.d, g.data.length)); meta = rleDecode(sv.m, g.data.length, Uint8Array); }
+    if (sv) meta = restoreChunk(sv, g.data, meta, this.minY);
     c = new Chunk(cx, cz, g.data, g.biomes, meta);
     if (sv) c.modified = true;
     this.chunks.set(k, c);
     this.game?.redstone?.scanChunk(c, CS);
-    for (let i = 0; i < g.data.length; i++) if (g.data[i] === B.spawner) this.spawners.add(`${(i & 15) + cx * CS},${i >> 8},${((i >> 4) & 15) + cz * CS}`);
+    for (let i = 0; i < g.data.length; i++) if (g.data[i] === B.spawner) this.spawners.add(`${(i & 15) + cx * CS},${(i >> 8) + MINY},${((i >> 4) & 15) + cz * CS}`);
     // neighbours need relight/remesh for borders
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const n = this.getChunk(cx + dx, cz + dz);
@@ -144,13 +153,13 @@ export class World {
   }
 
   unloadChunk(c) {
-    if (c.modified) this.saved[this.key(c.cx, c.cz)] = { d: rleEncode(c.data), m: rleEncode(c.meta) };
+    if (c.modified) this.saved[this.key(c.cx, c.cz)] = { h: WH, d: rleEncode(c.data), m: rleEncode(c.meta) };
     for (const m of c.meshes) { this.group.remove(m); m.geometry.dispose(); }
     this.chunks.delete(this.key(c.cx, c.cz));
   }
 
   serialize() {
-    for (const c of this.chunks.values()) if (c.modified) this.saved[this.key(c.cx, c.cz)] = { d: rleEncode(c.data), m: rleEncode(c.meta) };
+    for (const c of this.chunks.values()) if (c.modified) this.saved[this.key(c.cx, c.cz)] = { h: WH, d: rleEncode(c.data), m: rleEncode(c.meta) };
     const tiles = {};
     for (const [k, v] of this.tiles) tiles[k] = v;
     return { chunks: this.saved, tiles };
@@ -158,24 +167,24 @@ export class World {
 
   // ---- block access
   getBlock(x, y, z) {
-    if (y < 0 || y >= CH) return 0;
+    if (y < MINY || y >= CH) return 0;
     const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
     if (!c) return 0;
-    return c.data[(x & 15) | ((z & 15) << 4) | (y << 8)];
+    return c.data[(x & 15) | ((z & 15) << 4) | ((y - MINY) << 8)];
   }
   getMeta(x, y, z) {
-    if (y < 0 || y >= CH) return 0;
+    if (y < MINY || y >= CH) return 0;
     const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
     if (!c) return 0;
-    return c.meta[(x & 15) | ((z & 15) << 4) | (y << 8)];
+    return c.meta[(x & 15) | ((z & 15) << 4) | ((y - MINY) << 8)];
   }
   isLoaded(x, z) { return this.chunks.has((x >> 4) + ',' + (z >> 4)); }
   getLight(x, y, z) {
     if (y >= CH) return 15 << 4;
-    if (y < 0) return 0;
+    if (y < MINY) return 0;
     const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
     if (!c) return 15 << 4;
-    return c.light[(x & 15) | ((z & 15) << 4) | (y << 8)];
+    return c.light[(x & 15) | ((z & 15) << 4) | ((y - MINY) << 8)];
   }
   biomeAt(x, z) {
     const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
@@ -183,10 +192,10 @@ export class World {
   }
 
   setBlock(x, y, z, id, meta = 0, opts = {}) {
-    if (y < 0 || y >= CH) return false;
+    if (y < MINY || y >= CH) return false;
     const c = this.chunks.get((x >> 4) + ',' + (z >> 4));
     if (!c) return false;
-    const i = (x & 15) | ((z & 15) << 4) | (y << 8);
+    const i = (x & 15) | ((z & 15) << 4) | ((y - MINY) << 8);
     const old = c.data[i];
     c.data[i] = id; c.meta[i] = meta;
     c.modified = true;
@@ -219,6 +228,8 @@ export class World {
       const id = this.getBlock(nx, ny, nz);
       if (id === B.water || id === B.lava) this.scheduleFluid(nx, ny, nz, id === B.water ? 5 : (this.dim === 'nether' ? 10 : 30));
       const b = BLOCKS[id];
+      if (OWN_SUPPORT[id]) { checkSupport(this, nx, ny, nz, id); if (!b.gravity || this.getBlock(nx, ny, nz) !== id) continue; }
+      if (WATERLOG[id]) this.scheduleFluid(nx, ny, nz, 5);
       if (b.gravity) { const below = this.getBlock(nx, ny - 1, nz); if (!SOLID[below] && below !== B.water && below !== B.lava || BLOCKS[below].replaceable && below !== B.water && below !== B.lava) this.game?.spawnFallingBlock(nx, ny, nz, id); }
       // plants need support
       if ((b.render === 'cross' || b.shape === 'torch' || b.shape === 'rail' || b.shape === 'wire' || b.shape === 'plate' || id === B.repeater || id === B.powered_repeater || id === B.comparator || id === B.snow || id === B.ladder) && id !== B.cobweb && id !== B.fire) {
@@ -229,7 +240,7 @@ export class World {
           const [ax, az] = [[0, 1], [-1, 0], [0, -1], [1, 0]][m - 1];
           ok = SOLID[this.getBlock(nx + ax, ny, nz + az)];
         }
-        if (id === B.sugar_cane) ok = below === B.sugar_cane || below === B.grass_block || below === B.dirt || below === B.sand;
+        if (id === B.sugar_cane) ok = below === B.sugar_cane || below === B.grass_block || below === B.dirt || below === B.sand || below === B.red_sand || below === B.mud || below === B.podzol || below === B.moss_block || below === B.snowy_grass;
         if (id === B.ladder) ok = true;
         if (!ok) { this.setBlock(nx, ny, nz, 0, 0, { noUpdate: true }); this.game?.dropBlockItems(nx, ny, nz, id); }
       }
@@ -301,7 +312,7 @@ export class World {
     }
     // flow down
     const below = this.getBlock(x, y - 1, z);
-    if (y > 0 && (below === 0 || (BLOCKS[below].replaceable && below !== id && below !== other))) {
+    if (y > this.minY && (below === 0 || (BLOCKS[below].replaceable && below !== id && below !== other))) {
       if (below !== 0) this.game?.dropBlockItems(x, y - 1, z, below);
       this.setBlock(x, y - 1, z, id, 8);
       return;
@@ -329,11 +340,11 @@ export class World {
   // ---------------------------------------------------------------- random ticks
   randomTick() {
     for (const c of this.chunks.values()) {
-      for (let n = 0; n < 3; n++) {
-        const r = (this.rng() * CS * CS * CH) | 0;
+      for (let n = 0; n < 6; n++) {
+        const r = (this.rng() * CS * CS * WH) | 0;
         const id = c.data[r];
         if (!id) continue;
-        const x = (r & 15) + c.cx * CS, z = ((r >> 4) & 15) + c.cz * CS, y = r >> 8;
+        const x = (r & 15) + c.cx * CS, z = ((r >> 4) & 15) + c.cz * CS, y = (r >> 8) + MINY;
         this.tickBlock(x, y, z, id);
       }
     }
@@ -356,13 +367,11 @@ export class World {
       if (stage < 7 && lv >= 9 && this.rng() < (below === B.farmland_wet ? 0.5 : 0.25)) this.setBlock(x, y, z, id + 1);
     } else if (id === B.farmland || id === B.farmland_wet) {
       let wet = false;
-      for (let dx = -4; dx <= 4 && !wet; dx++) for (let dz = -4; dz <= 4 && !wet; dz++) for (let dy = 0; dy <= 1; dy++) if (this.getBlock(x + dx, y + dy, z + dz) === B.water) { wet = true; break; }
+      for (let dx = -4; dx <= 4 && !wet; dx++) for (let dz = -4; dz <= 4 && !wet; dz++) for (let dy = 0; dy <= 1; dy++) if (WATER[this.getBlock(x + dx, y + dy, z + dz)]) { wet = true; break; }
       if (wet && id === B.farmland) this.setBlock(x, y, z, B.farmland_wet);
       else if (!wet && id === B.farmland_wet) this.setBlock(x, y, z, B.farmland);
       else if (!wet && !(above >= B.wheat_0 && above <= B.potatoes_7) && this.rng() < 0.2) this.setBlock(x, y, z, B.dirt);
       if (OPAQUE[above]) this.setBlock(x, y, z, B.dirt);
-    } else if (id === B.oak_sapling || id === B.spruce_sapling || id === B.birch_sapling) {
-      if (lv >= 9 && this.rng() < 0.15) this.growTree(x, y, z, id);
     } else if (id === B.sugar_cane || id === B.cactus) {
       if (above === 0) {
         let h = 1; while (this.getBlock(x, y - h, z) === id) h++;
@@ -383,18 +392,10 @@ export class World {
       if ((light & 15) > 11) this.setBlock(x, y, z, B.water);
     } else if (id === B.snow) {
       if ((light & 15) > 11) this.setBlock(x, y, z, 0);
-    }
+    } else randomGrow(this, x, y, z, id, lv);
   }
 
-  growTree(x, y, z, sapling) {
-    const kind = sapling === B.spruce_sapling ? 'spruce' : sapling === B.birch_sapling ? 'birch' : 'oak';
-    this.setBlock(x, y, z, 0, 0, { noUpdate: true });
-    const rng = mulberry32((x * 31 + z * 17 + y) >>> 0);
-    this.gen.tree(kind, x, y, z, rng, (wx, wy, wz, id, force) => {
-      const cur = this.getBlock(wx, wy, wz);
-      if (force || cur === 0 || BLOCKS[cur].replaceable || BLOCKS[cur].name.endsWith('_leaves')) this.setBlock(wx, wy, wz, id, 0, { noUpdate: true });
-    });
-  }
+  growTree(x, y, z, sapling) { growTree(this, x, y, z, sapling); }
 
   tick() {
     this.tickCount++;
@@ -403,35 +404,49 @@ export class World {
   }
 
   // ---------------------------------------------------------------- lighting
+  // All indices here are storage layers (layer = y - MINY).
   computeLight(c) {
-    const L = c.light;
-    L.fill(0);
-    const D = c.data;
+    const L = c.light, D = c.data;
+    let top = L.length - 1;
+    while (top >= 0 && D[top] === 0) top--;
+    top = Math.min(WH, (top >> 8) + 1); // first layer that is all air
+    c.top = top;
+    L.fill(0, 0, top << 8);
+    L.fill(this.hasSky ? 0xf0 : 0, top << 8);
     const q = [];
     // sky light columns
     if (this.hasSky) {
       for (let z = 0; z < CS; z++) for (let x = 0; x < CS; x++) {
         let lvl = 15;
-        for (let y = CH - 1; y >= 0; y--) {
-          const i = x | (z << 4) | (y << 8);
+        for (let i = x | (z << 4) | ((top - 1) << 8); i >= 0; i -= 256) {
           const id = D[i];
           if (id) { const a = ATTEN[id]; if (a >= 15) break; if (a > 1) lvl = Math.max(0, lvl - a); }
           L[i] = lvl << 4;
-          if (lvl > 1) q.push(i);
           if (lvl === 0) break;
         }
+      }
+      // only cells next to a darker, non-opaque cell need to spread
+      for (let i = (top << 8) - 1; i >= 0; i--) {
+        const lv = L[i] >> 4;
+        if (lv <= 1) continue;
+        const x = i & 15, z = (i >> 4) & 15, m = (lv - 1) << 4;
+        if ((x < 15 && L[i + 1] < m && !OPAQUE[D[i + 1]]) || (x > 0 && L[i - 1] < m && !OPAQUE[D[i - 1]]) ||
+          (z < 15 && L[i + 16] < m && !OPAQUE[D[i + 16]]) || (z > 0 && L[i - 16] < m && !OPAQUE[D[i - 16]]) ||
+          (i >= 256 && L[i - 256] < m && !OPAQUE[D[i - 256]])) q.push(i);
       }
     }
     // seeds from neighbour borders
     const seedFrom = (n, dx, dz) => {
       if (!n || n.lightDirty) return;
-      for (let y = 0; y < CH; y++) for (let k = 0; k < CS; k++) {
+      const yMax = Math.min(WH, Math.max(top, n.top ?? WH) + 1);
+      for (let y = 0; y < yMax; y++) for (let k = 0; k < CS; k++) {
         let sx, sz, tx, tz;
         if (dx === 1) { sx = 0; sz = k; tx = 15; tz = k; }
         else if (dx === -1) { sx = 15; sz = k; tx = 0; tz = k; }
         else if (dz === 1) { sx = k; sz = 0; tx = k; tz = 15; }
         else { sx = k; sz = 15; tx = k; tz = 0; }
         const nl = n.light[sx | (sz << 4) | (y << 8)];
+        if (nl === 0) continue;
         const ti = tx | (tz << 4) | (y << 8);
         if (OPAQUE[D[ti]]) continue;
         const a = ATTEN[D[ti]] || 1;
@@ -446,31 +461,30 @@ export class World {
     seedFrom(this.getChunk(c.cx, c.cz + 1), 0, 1);
     seedFrom(this.getChunk(c.cx, c.cz - 1), 0, -1);
     // emitters
-    for (let i = 0; i < D.length; i++) {
+    for (let i = (top << 8) - 1; i >= 0; i--) {
       const e = EMIT[D[i]];
       if (e) {
-        const lvl = D[i] === B.lava && this.getMetaLocal(c, i) !== 0 ? e - 1 : e;
+        const lvl = D[i] === B.lava && c.meta[i] !== 0 ? e - 1 : e;
         if ((L[i] & 15) < lvl) { L[i] = (L[i] & 0xf0) | lvl; q.push(i); }
       }
     }
     // BFS
-    let head = 0;
-    while (head < q.length) {
-      const i = q[head++];
+    const LAST = (WH - 1) << 8;
+    for (let head = 0; head < q.length; head++) {
+      const i = q[head];
       const l = L[i];
       const s = l >> 4, b = l & 15;
       if (s <= 1 && b <= 1) continue;
-      const x = i & 15, z = (i >> 4) & 15, y = i >> 8;
+      const x = i & 15, z = (i >> 4) & 15;
       for (let f = 0; f < 6; f++) {
         let j;
         if (f === 0) { if (x === 15) continue; j = i + 1; }
         else if (f === 1) { if (x === 0) continue; j = i - 1; }
         else if (f === 2) { if (z === 15) continue; j = i + 16; }
         else if (f === 3) { if (z === 0) continue; j = i - 16; }
-        else if (f === 4) { if (y === CH - 1) continue; j = i + 256; }
-        else { if (y === 0) continue; j = i - 256; }
-        const id = D[j];
-        const a = ATTEN[id];
+        else if (f === 4) { if (i >= LAST) continue; j = i + 256; }
+        else { if (i < 256) continue; j = i - 256; }
+        const a = ATTEN[D[j]];
         if (a >= 15) continue;
         const cl = L[j];
         const ns = s - a, nb = b - a;
@@ -482,127 +496,138 @@ export class World {
       }
     }
     c.lightDirty = false;
+    c.voxDirty = true;
   }
-  getMetaLocal(c, i) { return c.meta[i]; }
 
   // ---------------------------------------------------------------- meshing
   buildMesh(c) {
-    // padded copies
-    const P = new Uint16Array(PW * PW * CH), PL = new Uint8Array(PW * PW * CH), PM = new Uint8Array(PW * PW * CH);
-    const pidx = (x, y, z) => (x + 1) + (z + 1) * PW + y * PW * PW;
+    // padded copies (one block of the neighbours all around), reused between calls
+    const P = SCRATCH.P, PL = SCRATCH.L, PM = SCRATCH.M;
+    const PW2 = PW * PW;
+    const pidx = (x, y, z) => (x + 1) + (z + 1) * PW + (y - MINY) * PW2;
+    let top = 0;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) top = Math.max(top, this.getChunk(c.cx + dx, c.cz + dz)?.top ?? 0);
+    top = Math.min(WH, top + 1);
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
       const n = (dx || dz) ? this.getChunk(c.cx + dx, c.cz + dz) : c;
       const x0 = dx === -1 ? 15 : 0, x1 = dx === 1 ? 0 : 15;
       const z0 = dz === -1 ? 15 : 0, z1 = dz === 1 ? 0 : 15;
-      for (let y = 0; y < CH; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
-        const pi = pidx(x + dx * 16, y, z + dz * 16);
-        if (!n) { P[pi] = 0; PL[pi] = 15 << 4; continue; }
-        const i = x | (z << 4) | (y << 8);
-        P[pi] = n.data[i]; PL[pi] = n.light[i]; PM[pi] = n.meta[i];
+      for (let y = 0; y < top; y++) for (let z = z0; z <= z1; z++) {
+        let pi = (x0 + dx * 16 + 1) + (z + dz * 16 + 1) * PW + y * PW2, i = x0 | (z << 4) | (y << 8);
+        for (let x = x0; x <= x1; x++, pi++, i++) {
+          if (!n) { P[pi] = 0; PL[pi] = 15 << 4; PM[pi] = 0; continue; }
+          P[pi] = n.data[i]; PL[pi] = n.light[i]; PM[pi] = n.meta[i];
+        }
       }
     }
-    const bufs = { opaque: newBuf(), translucent: newBuf() };
-    const biomeTint = {};
+    const minY = this.minY, topY = top + MINY;
+    // the mesh is split in vertical sections so what is underground can be culled on its own
+    const sections = SECTIONS.map(() => ({ opaque: newBuf(), translucent: newBuf() }));
     const tintFor = (kind, x, z) => {
-      const bi = c.biomes[(x & 15) | ((z & 15) << 4)];
-      const bc = biomeColors(bi);
+      const bc = biomeColors(c.biomes[(x & 15) | ((z & 15) << 4)]);
       if (kind === 'water') return hexRGB(bc.water);
       if (kind === 'grass' || kind === 'grass_top') return hexRGB(bc.grass);
-      if (kind === 'foliage_spruce') return [0.38, 0.6, 0.38];
-      if (kind === 'foliage_dark_oak') return [0.33, 0.55, 0.2];
-      if (kind === 'foliage_mangrove') return [0.55, 0.69, 0.15];
-      if (kind === 'foliage_birch') return [0.5, 0.65, 0.33];
+      const fixed = FIXED_TINT[kind];
+      if (fixed) return fixed;
       if (kind && kind.startsWith('foliage')) return hexRGB(bc.foliage);
-      return [1, 1, 1];
+      return WHITE;
     };
-    void biomeTint;
-    const getP = (x, y, z) => (y < 0 ? B.bedrock : y >= CH ? 0 : P[pidx(x, y, z)]);
-    const getL = (x, y, z) => (y < 0 ? 0 : y >= CH ? 0xf0 : PL[pidx(x, y, z)]);
+    const getP = (x, y, z) => (y < minY ? B.bedrock : y >= topY ? 0 : P[pidx(x, y, z)]);
+    const skyAbove = this.hasSky ? 0xf0 : 0;
+    const getL = (x, y, z) => (y < minY ? 0 : y >= topY ? skyAbove : PL[pidx(x, y, z)]);
 
-    for (let y = 0; y < CH; y++) for (let z = 0; z < CS; z++) for (let x = 0; x < CS; x++) {
-      const id = P[pidx(x, y, z)];
-      if (!id) continue;
-      const b = BLOCKS[id];
-      const meta = PM[pidx(x, y, z)];
-      const buf = b.pass === 'translucent' ? bufs.translucent : bufs.opaque;
-      if (b.render === 'cube') {
-        for (let f = 0; f < 6; f++) {
-          const F = FACES[f];
-          const nx = x + F.n[0], ny = y + F.n[1], nz = z + F.n[2];
-          const nid = getP(nx, ny, nz);
-          if (OPAQUE[nid]) continue;
-          if (nid === id && !b.opaque && !(this.game?.options?.fancy && b.tint?.startsWith('foliage'))) continue; // glass/ice (and leaves on "fast" graphics)
-          const tex = texFor(b, f, meta);
-          const tint = b.tint && (b.tint !== 'grass_top' || F.side === 'top') ? tintFor(b.tint, x, z) : null;
-          emitFace(buf, F, x, y, z, tex, tint, getP, getL, [0, 0, 0, 1, 1, 1], false, false, b.tint?.startsWith('foliage') ? 1 : b.anim === 4 ? 8 : 0);
-        }
-      } else if (b.render === 'liquid') {
-        const above = getP(x, y + 1, z);
-        const h = above === id ? 1 : meta === 0 || meta === 8 ? 0.875 : Math.max(0.12, (8 - meta) / 9);
-        const tint = b.tint ? tintFor(b.tint, x, z) : null;
-        for (let f = 0; f < 6; f++) {
-          const F = FACES[f];
-          const nid = getP(x + F.n[0], y + F.n[1], z + F.n[2]);
-          if (nid === id) continue;
-          if (OPAQUE[nid] && f !== 2) continue;
-          if (f === 2 && OPAQUE[nid]) continue;
-          emitFace(buf, F, x, y, z, b.tex, tint, getP, getL, [0, 0, 0, 1, h, 1], true, false, b.anim === 1 ? 3 : 4);
-        }
-      } else if (b.render === 'cross') {
-        const tex = id >= B.wheat_0 && id <= B.potatoes_7 ? b.name : b.tex;
-        const tint = b.tint ? tintFor(b.tint, x, z) : null;
-        if (id === B.fire) emitFire(buf, x, y, z, getL(x, y, z), getP(x, y - 1, z));
-        else emitCross(buf, x, y, z, tex, tint, getL(x, y, z), id === B.cobweb ? 0 : 2);
-      } else if (b.render === 'box' || b.render === 'portal') {
-        let boxes;
-        if (b.render === 'portal') boxes = [meta & 1 ? [0.375, 0, 0, 0.625, 1, 1] : [0, 0, 0.375, 1, 1, 0.625]];
-        else {
-          boxes = shapeBoxes(b, meta, (dx, dy, dz) => getP(x + dx, y + dy, z + dz));
-          if (b.orient && b.box && !b.shape) boxes = boxes.map((bx) => rotateBox(bx, meta & 3));
-        }
-        const tint = b.tint ? tintFor(b.tint, x, z) : null;
-        for (const box of boxes) for (let f = 0; f < 6; f++) {
-          const F = FACES[f];
-          const atEdge = (F.n[0] === 1 && box[3] === 1) || (F.n[0] === -1 && box[0] === 0) || (F.n[1] === 1 && box[4] === 1) || (F.n[1] === -1 && box[1] === 0) || (F.n[2] === 1 && box[5] === 1) || (F.n[2] === -1 && box[2] === 0);
-          if (atEdge) {
+    let sec = 0;
+    for (let y = minY; y < topY; y++) {
+      while (y >= SECTIONS[sec][1]) sec++;
+      const bufs = sections[sec];
+      for (let z = 0; z < CS; z++) for (let x = 0; x < CS; x++) {
+        const pi = pidx(x, y, z);
+        const id = P[pi];
+        if (!id) continue;
+        // buried in opaque blocks: nothing to draw
+        if (OPAQUE[P[pi + 1]] && OPAQUE[P[pi - 1]] && OPAQUE[P[pi + PW]] && OPAQUE[P[pi - PW]] && (y === minY || OPAQUE[P[pi - PW2]]) && y + 1 < topY && OPAQUE[P[pi + PW2]]) continue;
+        const b = BLOCKS[id];
+        const meta = PM[pi];
+        const buf = b.pass === 'translucent' ? bufs.translucent : bufs.opaque;
+        if (b.render === 'cube') {
+          for (let f = 0; f < 6; f++) {
+            const F = FACES[f];
             const nid = getP(x + F.n[0], y + F.n[1], z + F.n[2]);
-            if (OPAQUE[nid] || (nid === id && (b.render === 'portal' || b.shape === 'pane'))) continue;
+            if (OPAQUE[nid]) continue;
+            if (nid === id && !b.opaque && !(b.leaves && (this.game?.options?.fancy || this.game?.gfxLevel))) continue; // glass/ice (and leaves on "fast" graphics)
+            const tex = texFor(b, f, meta);
+            const tint = b.tint && (b.tint !== 'grass_top' || F.side === 'top') ? tintFor(b.tint, x, z) : null;
+            emitFace(buf, F, x, y, z, tex, tint, getP, getL, FULL_BOX, false, false, b.leaves ? 1 : b.anim === 4 ? 8 : 0);
           }
-          let tex = texFor(b, f, meta);
-          if (b.shape === 'door') tex = b.name === 'iron_door' ? (meta & 4 ? 'iron_door_top' : 'iron_door_bottom') : (meta & 4 ? 'door_top' : 'door_bottom');
-          if (b.shape === 'rail') { const rm = b.name === 'rail' ? meta : meta & 7; if (rm >= 6) { tex = 'rail_corner'; UVROT = [3, 0, 1, 2][rm - 6]; } else UVROT = rm === 1 || rm === 2 || rm === 3 ? 1 : 0; }
-          if (b.shape === 'wire') { const p = meta & 15; wireTint[0] = 0.32 + 0.68 * p / 15; wireTint[1] = 0.02 + 0.1 * (p / 15) ** 3; wireTint[2] = 0.02; }
-          if (b.shape !== 'rail') UVROT = b.topRot && F.side === 'top' ? meta & 3 : 0;
-          else if (F.side !== 'top') UVROT = 0;
-          if (b.shape === 'bed' && F.side === 'top') tex = meta & 4 ? 'bed_top' : 'bed_foot';
-          emitFace(buf, F, x, y, z, tex, b.shape === 'wire' ? wireTint : tint, getP, getL, box, !!b.shape && b.shape !== 'slab' && b.shape !== 'stairs' ? true : b.shape ? false : true, b.render === 'portal', b.render === 'portal' ? 5 : 0);
-          UVROT = 0;
+        } else if (b.render === 'liquid') emitLiquid(buf, b, id, x, y, z, meta, getP, getL, b.tint ? tintFor(b.tint, x, z) : null);
+        else if (b.render === 'cross') {
+          if (WATERLOG[id]) emitLiquid(bufs.translucent, BLOCKS[B.water], B.water, x, y, z, 0, getP, getL, tintFor('water', x, z));
+          const tint = b.tint ? tintFor(b.tint, x, z) : null;
+          if (id === B.fire) emitFire(buf, x, y, z, getL(x, y, z), getP(x, y - 1, z));
+          else emitCross(buf, x, y, z, b.crossTex ? b.crossTex(meta) : b.tex, tint, getL(x, y, z), b.stiff ? 0 : 2);
+        } else if (b.render === 'box' || b.render === 'portal') {
+          let boxes;
+          if (b.render === 'portal') boxes = [meta & 1 ? [0.375, 0, 0, 0.625, 1, 1] : [0, 0, 0.375, 1, 1, 0.625]];
+          else {
+            boxes = shapeBoxes(b, meta, (dx, dy, dz) => getP(x + dx, y + dy, z + dz), true);
+            if (b.orient && b.box && !b.shape) boxes = boxes.map((bx) => rotateBox(bx, meta & 3));
+          }
+          if (WATERLOG[id]) emitLiquid(bufs.translucent, BLOCKS[B.water], B.water, x, y, z, 0, getP, getL, tintFor('water', x, z));
+          const tint = b.tint ? tintFor(b.tint, x, z) : null;
+          for (const box of boxes) for (let f = 0; f < 6; f++) {
+            const F = FACES[f];
+            const atEdge = (F.n[0] === 1 && box[3] === 1) || (F.n[0] === -1 && box[0] === 0) || (F.n[1] === 1 && box[4] === 1) || (F.n[1] === -1 && box[1] === 0) || (F.n[2] === 1 && box[5] === 1) || (F.n[2] === -1 && box[2] === 0);
+            if (atEdge) {
+              const nid = getP(x + F.n[0], y + F.n[1], z + F.n[2]);
+              if (OPAQUE[nid] || (nid === id && (b.render === 'portal' || b.shape === 'pane'))) continue;
+            }
+            let tex = box.tex ?? texFor(b, f, meta);
+            if (b.shape === 'door') tex = (b.doorTex ?? DOOR_TEX[b.name])[meta & 4 ? 0 : 1];
+            if (b.shape === 'rail') { const rm = b.name === 'rail' ? meta : meta & 7; if (rm >= 6) { tex = 'rail_corner'; UVROT = [3, 0, 1, 2][rm - 6]; } else UVROT = rm === 1 || rm === 2 || rm === 3 ? 1 : 0; }
+            if (b.shape === 'wire') { const p = meta & 15; wireTint[0] = 0.32 + 0.68 * p / 15; wireTint[1] = 0.02 + 0.1 * (p / 15) ** 3; wireTint[2] = 0.02; }
+            if (b.shape !== 'rail') UVROT = b.topRot && F.side === 'top' ? meta & 3 : 0;
+            else if (F.side !== 'top') UVROT = 0;
+            if (b.shape === 'bed') { const pre = b.bedTex ?? 'bed'; tex = F.side === 'top' ? (meta & 4 ? pre + '_top' : pre + '_foot') : F.side === 'side' ? pre + '_side' : 'oak_planks'; }
+            emitFace(buf, F, x, y, z, tex, b.shape === 'wire' ? wireTint : tint, getP, getL, box, !!b.shape && b.shape !== 'slab' && b.shape !== 'stairs' ? true : b.shape ? false : true, b.render === 'portal', b.render === 'portal' ? 5 : 0);
+            UVROT = 0;
+          }
         }
       }
     }
     // replace meshes
     for (const m of c.meshes) { this.group.remove(m); m.geometry.dispose(); }
     c.meshes = [];
-    for (const [k, buf] of Object.entries(bufs)) {
+    for (let si = 0; si < sections.length; si++) for (const k of ['opaque', 'translucent']) {
+      const buf = sections[si][k];
       if (!buf.pos.length) continue;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(buf.pos, 3));
       g.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
-      g.setAttribute('light', new THREE.Float32BufferAttribute(buf.light, 2));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(buf.col, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(buf.nrm, 3));
-      g.setAttribute('mat', new THREE.Float32BufferAttribute(buf.mat, 1));
+      g.setAttribute('light', new THREE.BufferAttribute(new Uint8Array(buf.light), 4, true)); // sky, block, material code, sway
+      g.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(buf.col), 4, true));   // tint rgb, ambient occlusion
+      g.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(buf.nrm), 4, true));
       g.setIndex(buf.ind);
       g.computeBoundingSphere();
       const mesh = new THREE.Mesh(g, k === 'opaque' ? opaqueMaterial : translucentMaterial);
       mesh.position.set(c.cx * CS, 0, c.cz * CS);
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
-      if (k === 'translucent') mesh.renderOrder = 1;
+      if (k === 'translucent') { mesh.renderOrder = 1; mesh.layers.set(1); }
+      mesh.userData = { cx: c.cx, cz: c.cz, top: SECTIONS[si][1], sky: buf.sky, k };
       this.group.add(mesh);
       c.meshes.push(mesh);
     }
     c.meshDirty = false;
+  }
+
+  // Sections that no daylight reaches cannot be seen from the surface: hide the far ones.
+  cullSections(cam) {
+    for (const m of this.group.children) {
+      const u = m.userData;
+      if (u.sky || !this.hasSky) { m.visible = true; continue; }
+      const d = Math.max(Math.abs(u.cx * CS + 8 - cam.x), Math.abs(u.cz * CS + 8 - cam.z));
+      m.visible = cam.y < u.top + 16 || d < 40;
+    }
   }
 
   // Update loop for lighting / meshing with a time budget
@@ -660,7 +685,7 @@ export class World {
 
   // highest non-air block at x,z
   surfaceY(x, z) {
-    for (let y = CH - 1; y > 0; y--) { const id = this.getBlock(x, y, z); if (id && SOLID[id]) return y; }
+    for (let y = CH - 1; y > this.minY; y--) { const id = this.getBlock(x, y, z); if (id && SOLID[id]) return y; }
     return -1;
   }
 
@@ -671,8 +696,10 @@ export class World {
 }
 
 // ---------------------------------------------------------------- mesh helpers
-function newBuf() { return { pos: [], uv: [], light: [], col: [], nrm: [], mat: [], ind: [], n: 0 }; }
-function hexRGB(c) { const h = hex(c); return [h[0] / 255, h[1] / 255, h[2] / 255]; }
+function newBuf() { return { pos: [], uv: [], light: [], col: [], nrm: [], ind: [], sky: false }; }
+const rgbCache = new Map();
+function hexRGB(c) { let r = rgbCache.get(c); if (!r) { const h = hex(c); r = [h[0] / 255, h[1] / 255, h[2] / 255]; rgbCache.set(c, r); } return r; }
+
 
 export { rotateBox };
 
@@ -735,14 +762,26 @@ function emitFace(buf, F, x, y, z, tex, tint, getP, getL, box, noAO = false, fla
       if (!oc && !(o1 && o2)) { const l = getL(cxx, cyy, czz); ls += l >> 4; lb += l & 15; cnt++; }
     }
     if (k === 0) ao0 = aoV; else if (k === 1) ao1 = aoV; else if (k === 2) ao2 = aoV; else ao3 = aoV;
-    buf.light.push(ls / cnt / 15, lb / cnt / 15);
-    const shadeF = (flat ? 1 : F.s) * AO_CURVE[aoV];
-    buf.col.push(t[0] * shadeF, t[1] * shadeF, t[2] * shadeF);
-    buf.nrm.push(n[0], n[1], n[2]); buf.mat.push(mat);
+    if (ls > 0) buf.sky = true;
+    buf.light.push(ls / cnt * 17, lb / cnt * 17, mat, 0);
+    buf.col.push(t[0] * 255, t[1] * 255, t[2] * 255, AO_CURVE[aoV] * 255);
+    buf.nrm.push(n[0] * 127, n[1] * 127, n[2] * 127, 0);
   }
   // flip quad diagonal for nicer AO interpolation
   if (ao0 + ao2 < ao1 + ao3) buf.ind.push(base + 1, base + 2, base + 3, base + 1, base + 3, base);
   else buf.ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+function emitLiquid(buf, b, id, x, y, z, meta, getP, getL, tint) {
+  const same = id === B.water ? (n) => WATER[n] : (n) => n === id;
+  const h = same(getP(x, y + 1, z)) ? 1 : meta === 0 || meta === 8 ? 0.875 : Math.max(0.12, (8 - meta) / 9);
+  const box = [0, 0, 0, 1, h, 1];
+  for (let f = 0; f < 6; f++) {
+    const F = FACES[f];
+    const nid = getP(x + F.n[0], y + F.n[1], z + F.n[2]);
+    if (same(nid) || OPAQUE[nid]) continue;
+    emitFace(buf, F, x, y, z, b.tex, tint, getP, getL, box, true, false, b.anim === 1 ? 3 : 4);
+  }
 }
 
 // Fire: four planes (two diagonals and two leaning sheets) drawn with procedural flames in
@@ -767,10 +806,9 @@ function emitFire(buf, x, y, z, l, below) {
       const p = q[k];
       buf.pos.push(x + p[0], y + p[1], z + p[2]);
       buf.uv.push(u0 + (0.001 + (uvs[k][0] ? ub : ua) * 0.998) * us, v0 + (0.001 + uvs[k][1] * 0.998) * us);
-      buf.light.push(bl, bb);
-      buf.col.push(1, 1, 1);
-      buf.nrm.push(0, 1, 0);
-      buf.mat.push(mat);
+      buf.light.push(bl * 255, bb * 255, mat, 0);
+      buf.col.push(255, 255, 255, 255);
+      buf.nrm.push(0, 127, 0, 0);
     }
     if (flip) buf.ind.push(base, base + 2, base + 1, base, base + 3, base + 2);
     else buf.ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -779,7 +817,8 @@ function emitFire(buf, x, y, z, l, below) {
 
 function emitCross(buf, x, y, z, tex, tint, l, mat = 2) {
   const [u0, v0, us] = tileUV(tex);
-  const t = tint ?? [1, 1, 1];
+  const t = tint ?? WHITE;
+  if (l >> 4) buf.sky = true;
   const quads = [
     [[0.15, 0, 0.15], [0.85, 0, 0.85], [0.85, 1, 0.85], [0.15, 1, 0.15]],
     [[0.85, 0, 0.15], [0.15, 0, 0.85], [0.15, 1, 0.85], [0.85, 1, 0.15]],
@@ -791,14 +830,26 @@ function emitCross(buf, x, y, z, tex, tint, l, mat = 2) {
       const p = q[k];
       buf.pos.push(x + p[0], y + p[1], z + p[2]);
       buf.uv.push(u0 + (0.001 + uvs[k][0] * 0.998) * us, v0 + (0.001 + uvs[k][1] * 0.998) * us);
-      buf.light.push((l >> 4) / 15, (l & 15) / 15);
-      buf.col.push(t[0] * 0.9, t[1] * 0.9, t[2] * 0.9);
-      buf.nrm.push(0, 1, 0);
-      buf.mat.push(mat * (uvs[k][1] === 0 ? 1 : 0.001)); // only the top vertices sway
+      buf.light.push((l >> 4) * 17, (l & 15) * 17, 2, mat && uvs[k][1] === 0 ? 255 : 0); // only the top vertices sway
+      buf.col.push(t[0] * 255, t[1] * 255, t[2] * 255, 255);
+      buf.nrm.push(0, 127, 0, 0);
     }
     if (flip) buf.ind.push(base, base + 2, base + 1, base, base + 3, base + 2);
     else buf.ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
+}
+
+// Chunks saved before the world was made deeper only hold y 0..127: they are laid over the freshly
+// generated column, and their old bedrock floor becomes deepslate so the new depths can be reached.
+function restoreChunk(sv, data, meta, minY) {
+  if (sv.h === WH) { data.set(rleDecode(sv.d, data.length)); return rleDecode(sv.m, data.length, Uint8Array); }
+  const LEN = CS * CS * 128, off = -MINY << 8;
+  const d = rleDecode(sv.d, LEN), m = rleDecode(sv.m, LEN, Uint8Array);
+  meta ??= new Uint8Array(data.length);
+  if (minY < 0) for (let i = 0; i < 5 * 256; i++) if (d[i] === B.bedrock) d[i] = B.deepslate;
+  data.set(d, off); meta.set(m, off);
+  data.fill(0, off + LEN); meta.fill(0, off + LEN);
+  return meta;
 }
 
 // ---------------------------------------------------------------- RLE (for saves)

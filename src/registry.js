@@ -1,5 +1,6 @@
 // Block + item registry, recipes, smelting and fuel tables.
-import { WOOL_COLORS, SPAWN_EGG_COLORS } from './textures.js';
+import { WOOL_COLORS, SPAWN_EGG_COLORS, SPAWN_EGGS_2 } from './textures.js';
+import { addBlocks, addItems, addRecipes, SLAB_MATS_2, SMELTING_2 } from './content.js';
 
 export const BLOCKS = [];   // id -> block def
 export const B = {};        // name -> block id
@@ -39,6 +40,13 @@ function block(name, display, p = {}) {
     anim: p.anim ?? 0,                  // animated texture: 1 water, 2 lava, 3 portal, 4 glowing pulse
     facing6: p.facing6 ?? false,        // meta 0..5 = facing direction (pistons, observers, dispensers)
     topRot: p.topRot ?? false,          // top texture rotates with meta & 3
+    leaves: p.leaves ?? name.endsWith('_leaves'),
+    waterlog: p.waterlog ?? false,      // plant that grows inside water
+    stiff: p.stiff ?? false,            // cross-shaped but does not sway
+    crossTex: p.crossTex ?? null,       // meta -> tile for cross plants
+    doorTex: p.doorTex ?? null,         // [upper tile, lower tile]
+    support: p.support ?? null,         // floor | ceiling | side | hang | stack | water | kelp | drip | bamboo
+    tall: p.tall ?? false,              // two-block plant (meta 8 = upper half)
   };
   BLOCKS.push(def); B[name] = id;
   if (!def.noItem) { ITEMS[id] = { id, name, display, stack: p.stack ?? 64, block: id, kind: 'block' }; I[name] = id; }
@@ -187,7 +195,7 @@ const SLAB_MATS = [
   ['sandstone', 'sandstone', 'arenisca', 'stone'], ['smooth_stone', 'smooth_stone', 'piedra lisa', 'stone'], ['quartz', 'quartz_block', 'cuarzo', 'stone'],
   ['nether_brick', 'nether_bricks', 'ladrillos del Nether', 'stone'], ['purpur', 'purpur_block', 'púrpur', 'stone'],
 ];
-export const SLAB_MATERIALS = SLAB_MATS;
+export const SLAB_MATERIALS = [...SLAB_MATS, ...SLAB_MATS_2];
 for (const [k, baseName, n, snd] of SLAB_MATS) {
   const bb = BLOCKS[B[baseName]];
   const common = { tex: bb.tex, hardness: bb.hardness, tool: bb.tool, needsTool: bb.needsTool, level: bb.level, sound: snd, render: 'box', opaque: false, pass: 'opaque', flammable: bb.flammable };
@@ -299,6 +307,7 @@ block('sculk', 'Sculk', { hardness: 0.2, tool: 'hoe', sound: 'wool', anim: 4 });
 block('spawner', 'Generador de monstruos', { render: 'cube', pass: 'cutout', opaque: false, hardness: 5, tool: 'pickaxe', needsTool: true, drops: null, light: 0 });
 block('path', 'Camino de tierra', { tex: T('path_top', 'path_side', 'dirt'), render: 'box', box: [0, 0, 0, 16, 15, 16], pass: 'opaque', opaque: false, hardness: 0.65, tool: 'shovel', drops: 'dirt', sound: 'grass' });
 block('fire', 'Fuego', { render: 'cross', solid: false, opaque: false, hardness: 0, noItem: true, drops: null, light: 15, replaceable: true });
+addBlocks(block, T, B, BLOCKS);
 
 
 // ---------------------------------------------------------------- items
@@ -396,6 +405,8 @@ const MOB_N = {
   ghast: 'ghast', blaze: 'blaze', ender_dragon: 'dragón del End', iron_golem: 'gólem de hierro', witch: 'bruja',
 };
 for (const m of Object.keys(SPAWN_EGG_COLORS)) item(`${m}_spawn_egg`, `Huevo generador de ${MOB_N[m]}`, { spawnEgg: m });
+addItems(item);
+for (const [m, [n]] of Object.entries(SPAWN_EGGS_2)) item(`${m}_spawn_egg`, `Huevo generador de ${n}`, { spawnEgg: m });
 
 // helpers
 export function itemDef(id) { return ITEMS[id]; }
@@ -481,14 +492,14 @@ shaped('quartz_block', 1, ['##', '##'], { '#': 'quartz' });
 shaped('end_stone_bricks', 4, ['##', '##'], { '#': 'end_stone' });
 shaped('white_wool', 1, ['##', '##'], { '#': 'string' });
 shaped('bed', 1, ['www', '###'], { w: '#wool', '#': '#planks' });
-shaped('oak_door', 3, ['##', '##', '##'], { '#': '#planks' });
+shaped('oak_door', 3, ['##', '##', '##'], { '#': 'oak_planks' });
 for (const [k, baseName] of SLAB_MATS) {
   shaped(`${k}_slab`, 6, ['###'], { '#': baseName });
   if (k !== 'smooth_stone') shaped(`${k}_stairs`, 4, ['#  ', '## ', '###'], { '#': baseName });
 }
 shaped('oak_fence', 3, ['#s#', '#s#'], { '#': 'oak_planks', s: 'stick' });
 shaped('spruce_fence', 3, ['#s#', '#s#'], { '#': 'spruce_planks', s: 'stick' });
-shaped('nether_brick_fence', 6, ['###', '###'], { '#': 'nether_bricks' });
+shaped('nether_brick_fence', 6, ['#n#', '#n#'], { '#': 'nether_bricks', n: 'nether_brick' });
 shaped('glass_pane', 16, ['###', '###'], { '#': 'glass' });
 shaped('iron_bars', 16, ['###', '###'], { '#': 'iron_ingot' });
 shaped('lantern', 1, ['nnn', 'ntn', 'nnn'], { n: 'iron_nugget', t: 'torch' });
@@ -567,6 +578,8 @@ shaped('purpur_block', 4, ['##', '##'], { '#': 'end_stone_bricks' });
 const DYES = { red: 'poppy', yellow: 'dandelion', blue: 'cornflower', light_blue: 'blue_orchid', magenta: 'allium', light_gray: 'oxeye_daisy', black: 'ink_sac', white: 'bone_meal', green: 'cactus' };
 for (const [c, src] of Object.entries(DYES)) if (c !== 'white') shapeless(`${c}_wool`, 1, ['white_wool', src]);
 
+addRecipes(shaped, shapeless, TAGS);
+
 // Normalize a grid (size n x n of item ids or 0) to its bounding box.
 function trimGrid(grid, n) {
   let minX = n, minY = n, maxX = -1, maxY = -1;
@@ -622,6 +635,8 @@ export const SMELTING = {
   nether_quartz_ore: 'quartz', diamond_ore: 'diamond', emerald_ore: 'emerald', coal_ore: 'coal', lapis_ore: 'lapis_lazuli', ancient_debris: 'netherite_scrap',
 };
 
+Object.assign(SMELTING, SMELTING_2);
+
 export function fuelTime(id) {
   const n = ITEMS[id]?.name;
   if (!n) return 0;
@@ -629,7 +644,9 @@ export function fuelTime(id) {
   if (n === 'coal_block') return 16000;
   if (n === 'lava_bucket') return 20000;
   if (n === 'blaze_rod') return 2400;
-  if (n.endsWith('_log') || n.endsWith('_planks') || n === 'crafting_table' || n === 'chest' || n === 'bookshelf' || n === 'ladder') return 300;
+  if (n.endsWith('_log') || n.endsWith('_planks') || n === 'crafting_table' || n === 'chest' || n === 'bookshelf' || n === 'ladder' || n.startsWith('stripped_') || n === 'bamboo_block' || (BLOCKS[id]?.flammable && BLOCKS[id].tool === 'axe')) return 300;
+  if (n === 'dried_kelp_block') return 4000;
+  if (n === 'bamboo') return 50;
   if (n.startsWith('wooden_') || n === 'bow') return 200;
   if (n === 'stick' || n.endsWith('_sapling') || n.endsWith('_wool') || n === 'bowl') return 100;
   return 0;
@@ -644,8 +661,8 @@ export function creativeTabs() {
     else if (it.kind === 'block') {
       const b = BLOCKS[it.id];
       if (b.render === 'cross' || b.render === 'box' || b.light || b.name.endsWith('_wool') || b.name.endsWith('_concrete')) deco.push(it.id); else blocks.push(it.id);
-    } else if (it.kind === 'armor' || it.toolType === 'sword' || it.toolType === 'bow' || it.name === 'arrow') combat.push(it.id);
-    else if (it.kind === 'tool' || it.name.endsWith('bucket') || it.name === 'compass' || it.name === 'clock') tools.push(it.id);
+    } else if (it.kind === 'armor' || it.toolType === 'sword' || it.toolType === 'bow' || /^(arrow|shield|crossbow|trident|mace|wind_charge|totem.*)$/.test(it.name)) combat.push(it.id);
+    else if (it.kind === 'tool' || it.name.endsWith('bucket') || /compass$|^clock$|^spyglass$/.test(it.name)) tools.push(it.id);
     else if (it.food) food.push(it.id);
     else misc.push(it.id);
   }

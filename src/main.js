@@ -1,8 +1,8 @@
 // Game bootstrap: renderer, title screen, world lifecycle, loop, input and game rules.
 import * as THREE from '../lib/three.module.min.js';
 import { BLOCKS, B, ITEMS, I, SMELTING, SMOKER_OK, fuelTime, copyStack } from './registry.js';
-import { World, worldUniforms, CS, CH, SOLID, OPAQUE } from './world.js';
-import { BIOMES } from './worldgen.js';
+import { World, worldUniforms, opaqueMaterial, translucentMaterial, CS, CH, MINY, SOLID, OPAQUE, WATER, WATERLOG } from './world.js';
+import { BIOMES, biomeColors } from './worldgen.js';
 import { Player } from './player.js';
 import { Mob, ItemEntity, FallingBlock, PrimedTNT, Projectile, EndCrystal, XPOrb, makeItemMesh, MOB_INFO } from './entities.js';
 import { buildModel } from './models.js';
@@ -13,16 +13,23 @@ import { hashString } from './noise.js';
 import { blockBoxesAt } from './shapes.js';
 import { enchLevel, ENCHANTS } from './enchant.js';
 import { brew, potionEffects } from './effects.js';
-import { ShaderPipeline, makeSkyDome, makeFireMaterial, makeFireShell } from './shaders.js';
+import { makeSkyDome, makeFireMaterial, makeFireShell } from './shaders.js';
+import { Gfx, GFX_NAMES } from './gfx.js';
 import { Redstone, DIRS6 } from './redstone.js';
 import { TouchControls, IS_TOUCH } from './touch.js';
 import { migrateSave } from './legacy.js';
 import { Clouds } from './clouds.js';
 import { Ambient } from './ambient.js';
+import { stopSong, stopAllSongs, tickCampfires } from './blocklogic.js';
+import { POT_PLANTS } from './content.js';
+import { SNOWY, DRY, COLD, CAVE_NAMES } from './terrain.js';
 
 const $ = (s) => document.querySelector(s);
 const TPS = 20;
-const SPLASHES = ['¡100% hecho a mano!', '¡Ahora en JavaScript!', '¡Cúbico!', '¡Sin assets robados!', '¡Píxeles procedurales!', '¡Mira, un creeper!', '¡Cuidado con los ghasts!', '¡Pico de diamante!', '¡Vuela en creativo!', '¡Ssssss...!', '¡Más de 300 objetos!', '¡El End te espera!', '¡Picar y construir!'];
+const SPLASHES = ['¡100% hecho a mano!', '¡Ahora en JavaScript!', '¡Cúbico!', '¡Sin assets robados!', '¡Píxeles procedurales!', '¡Mira, un creeper!', '¡Cuidado con los ghasts!', '¡Pico de diamante!', '¡Vuela en creativo!', '¡Ssssss...!', '¡Más de 900 objetos!', '¡Con trazado de rayos!', '¡El End te espera!', '¡Picar y construir!'];
+
+// oceans, beaches, rivers and peaks: bad places to start
+const NO_SPAWN = new Set([0, 1, 5, 7, 8, 26, 27, 28, 29, 30, 31, 32, 33, 34]);
 
 class Game {
   constructor() {
@@ -35,6 +42,7 @@ class Game {
     this.renderer.autoClear = false;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(70, 1, 0.05, 1000);
+    this.camera.layers.enable(1); // water and glass live on their own layer
     this.handScene = new THREE.Scene();
     this.handCamera = new THREE.PerspectiveCamera(70, 1, 0.01, 10);
     this.ambient = new THREE.AmbientLight(0xffffff, 0.6);
@@ -65,7 +73,7 @@ class Game {
     this.flash = 0;
     this.dropGround = [];
     this.buildSky();
-    try { this.pipeline = new ShaderPipeline(this.renderer, worldUniforms); } catch (e) { console.warn('Shaders no disponibles', e); this.pipeline = null; }
+    try { this.gfx = new Gfx(this.renderer, worldUniforms, opaqueMaterial, translucentMaterial); } catch (e) { console.warn('Shaders no disponibles', e); this.gfx = null; }
     this.buildHelpers();
     this.ui = new UI(this);
     this.touchControls = IS_TOUCH ? new TouchControls(this) : null;
@@ -108,7 +116,7 @@ class Game {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = this.handCamera.aspect = w / h;
     this.camera.updateProjectionMatrix(); this.handCamera.updateProjectionMatrix();
-    this.pipeline?.setSize(w, h);
+    this.gfx?.setSize(w, h);
   }
 
   // ---------------------------------------------------------------- sky
@@ -276,7 +284,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       const seedStr = $('#c-seed').value.trim();
       const seed = seedStr ? (/^-?\d+$/.test(seedStr) ? Number(seedStr) >>> 0 : hashString(seedStr)) : (Math.random() * 2 ** 32) >>> 0;
       const id = 'w' + Date.now().toString(36);
-      const meta = { id, name, seed, mode: mode === 'hardcore' ? 'survival' : mode, hardcore: mode === 'hardcore', cheats, created: Date.now(), lastPlayed: Date.now() };
+      const meta = { id, name, seed, mode: mode === 'hardcore' ? 'survival' : mode, hardcore: mode === 'hardcore', cheats, gen: 2, created: Date.now(), lastPlayed: Date.now() };
       saveWorldMeta(meta);
       this.loadWorld(id, true);
     };
@@ -284,6 +292,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
 
   // ---------------------------------------------------------------- world lifecycle
   disposeWorld() {
+    stopAllSongs();
     for (const e of this.entities) this.scene.remove(e.mesh);
     this.entities = [];
     this.particles.clear();
@@ -325,7 +334,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       const p = this.player;
       p.pos.set(ps.pos[0], ps.pos[1], ps.pos[2]); p.yaw = ps.yaw; p.pitch = ps.pitch;
       p.health = ps.health; p.food = ps.food; p.saturation = ps.saturation; p.xp = ps.xp; p.level = ps.level;
-      p.inventory = ps.inventory; p.armor = ps.armor; p.selected = ps.selected ?? 0; p.mode = ps.mode ?? meta.mode;
+      p.inventory = ps.inventory; p.armor = ps.armor; p.enderItems = ps.enderItems; p.deathPoint = ps.deathPoint; p.selected = ps.selected ?? 0; p.mode = ps.mode ?? meta.mode;
       p.spawnPoint = ps.spawnPoint; p.flying = ps.flying ?? false;
       this.loadChunksAround(true);
       for (const m of save.mobs ?? []) { const e = this.spawnMob(m.type, m.x, m.y, m.z, { baby: m.baby, woolColor: m.wool }); if (e) { e.tamed = m.tamed; e.home = m.home; e.customName = m.name; if (m.v) { Object.assign(e, m.v); e.applyRobe(); } if (m.tamed) e.owner = this.player; if (m.sheared) e.shear(); } }
@@ -351,7 +360,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     this.dim = dim;
     const d = this.dimData[dim];
     this.redstone = new Redstone(this);
-    this.world = new World(this, dim, this.seed, d?.chunks);
+    this.world = new World(this, dim, this.seed, d?.chunks, this.meta?.gen ?? 1);
     if (d?.tiles) for (const [k, v] of Object.entries(d.tiles)) this.world.tiles.set(k, v);
     this.scene.add(this.world.group);
     this.dimAmbient = dim === 'nether' ? 0.32 : dim === 'end' ? 0.28 : 0;
@@ -373,7 +382,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       for (let a = 0; a < 8; a++) {
         const x = Math.round(Math.cos(a / 8 * Math.PI * 2) * r), z = Math.round(Math.sin(a / 8 * Math.PI * 2) * r);
         const h = gen.heightInfo(x, z);
-        if (h.h > 62 && h.biome !== 0 && h.biome !== 1 && h.biome !== 8) {
+        if (h.h > 62 && h.h < 100 && !NO_SPAWN.has(h.biome)) {
           this.world.ensureChunk(x >> 4, z >> 4);
           const y = this.world.surfaceY(x, z);
           if (y > 0 && this.world.getBlock(x, y, z) !== B.water && !BLOCKS[this.world.getBlock(x, y, z)].name.endsWith('leaves')) return { x, y, z };
@@ -443,7 +452,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     const w = this.world;
     for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) w.ensureChunk((x >> 4) + dx, (z >> 4) + dz);
     let best = null, bd = Infinity;
-    for (let dx = -24; dx <= 24; dx++) for (let dz = -24; dz <= 24; dz++) for (let y = 1; y < CH - 1; y++) {
+    for (let dx = -24; dx <= 24; dx++) for (let dz = -24; dz <= 24; dz++) for (let y = this.world.minY + 1; y < CH - 1; y++) {
       if (w.getBlock(x + dx, y, z + dz) === B.nether_portal && w.getBlock(x + dx, y - 1, z + dz) !== B.nether_portal) {
         const d = dx * dx + dz * dz;
         if (d < bd) { bd = d; best = { x: x + dx, y, z: z + dz }; }
@@ -454,7 +463,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     let spot = null;
     outer: for (let r = 0; r < 16; r += 2) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
       if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
-      for (let y = this.dim === 'nether' ? 100 : CH - 10; y > 32; y--) {
+      for (let y = this.dim === 'nether' ? 100 : 118; y > 32; y--) {
         const ok = SOLID[w.getBlock(x + dx, y - 1, z + dz)] && w.getBlock(x + dx, y - 1, z + dz) !== B.lava;
         if (!ok) continue;
         let free = true;
@@ -579,7 +588,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     const data = {
       version: 2, seed: this.seed, time: this.time, dims, villagesSpawned: keptVillages, structuresSpawned: [...this.structuresSpawned], daysAwake: this.daysAwake, weather: { target: this.weather.target, thunder: this.weather.thunder, timer: this.weather.timer }, dragonKilled: this.dragonKilled, keepInventory: this.keepInventory,
       achievements: [...this.achievements], stats: this.stats, mobs: this.dim === 'overworld' ? mobs : [],
-      player: { pos: [p.pos.x, p.pos.y, p.pos.z], yaw: p.yaw, pitch: p.pitch, health: p.health, food: p.food, saturation: p.saturation, xp: p.xp, level: p.level, inventory: p.inventory, armor: p.armor, selected: p.selected, mode: p.mode, dim: this.dim, spawnPoint: p.spawnPoint, flying: p.flying },
+      player: { pos: [p.pos.x, p.pos.y, p.pos.z], yaw: p.yaw, pitch: p.pitch, health: p.health, food: p.food, saturation: p.saturation, xp: p.xp, level: p.level, inventory: p.inventory, armor: p.armor, enderItems: p.enderItems, deathPoint: p.deathPoint, selected: p.selected, mode: p.mode, dim: this.dim, spawnPoint: p.spawnPoint, flying: p.flying },
     };
     try {
       localStorage.setItem('mc_world_' + this.meta.id, JSON.stringify(data));
@@ -665,7 +674,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     const held = this.player?.heldItem();
     const tool = held ? ITEMS[held.id] : null;
     // shears / silk-like behaviour for leaves and grass
-    if (tool?.toolType === 'shears' && (b.name.endsWith('_leaves') || b.name === 'short_grass' || b.name === 'fern' || b.name === 'cobweb')) return [{ id: b.name === 'cobweb' ? I.cobweb : id, count: 1 }];
+    if (tool?.toolType === 'shears' && (b.leaves || ['short_grass', 'fern', 'cobweb', 'vine', 'glow_lichen', 'seagrass', 'nether_sprouts', 'tall_grass', 'large_fern', 'sculk_vein'].includes(b.name) || b.name.endsWith('_coral'))) return [{ id: b.name === 'cobweb' ? I.cobweb : id, count: 1 }];
     // silk touch: the block itself (when it has an item)
     if (enchLevel(held, 'silk_touch') && ITEMS[id] && !b.noItem && b.render !== 'liquid') {
       const silk = { lit_furnace: 'furnace', lit_smoker: 'smoker', lit_blast_furnace: 'blast_furnace', farmland_wet: 'farmland' }[b.name];
@@ -688,17 +697,26 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     const id = w.getBlock(x, y, z);
     if (!id) return;
     const b = BLOCKS[id];
+    const tile = w.tiles.get(`${x},${y},${z}`);
+    if (id === B.shulker_box) { // keeps what it holds
+      const items = tile?.items; w.tiles.delete(`${x},${y},${z}`);
+      if (this.player.mode === 'survival' || items?.some(Boolean)) this.spawnItem(x + 0.5, y + 0.3, z + 0.5, { id, count: 1, ...(items?.some(Boolean) ? { data: { items } } : {}) }, true);
+      this.particles.blockBreak(x, y, z, id); playSound('break:stone'); w.setBlock(x, y, z, 0); return;
+    }
+    if (tile?.disc) { this.spawnItem(x + 0.5, y + 0.5, z + 0.5, { id: I[`music_disc_${tile.disc}`], count: 1 }); stopSong(`${x},${y},${z}`); }
+    if (tile?.food) for (const f of tile.food) if (f) this.spawnItem(x + 0.5, y + 0.5, z + 0.5, { id: I[f.n], count: 1 });
+    if (id === B.flower_pot && w.getMeta(x, y, z)) { const pn = POT_PLANTS[w.getMeta(x, y, z)]; this.spawnItem(x + 0.5, y + 0.5, z + 0.5, { id: I[pn === 'bamboo_shoot' ? 'bamboo' : pn], count: 1 }); }
     this.particles.blockBreak(x, y, z, id);
     playSound('break:' + b.sound);
     if (id === B.tnt && this.player.mode === 'survival') { w.setBlock(x, y, z, 0); this.addEntity(new PrimedTNT(this, x, y, z)); return; }
-    w.setBlock(x, y, z, id === B.ice && this.player.mode === 'survival' && w.getBlock(x, y - 1, z) ? B.water : 0);
+    w.setBlock(x, y, z, id === B.ice && this.player.mode === 'survival' && w.getBlock(x, y - 1, z) ? B.water : WATERLOG[id] ? B.water : 0);
     if (this.player.mode === 'survival') {
       for (const s of this.dropsFor(id, canHarvest)) this.spawnItem(x + 0.5, y + 0.3, z + 0.5, s);
-      const xp = { coal_ore: 1, diamond_ore: 5, emerald_ore: 5, lapis_ore: 3, redstone_ore: 2, nether_quartz_ore: 2, nether_gold_ore: 1 }[b.name];
+      const xp = id === B.sculk ? 1 : id === B.sculk_catalyst || id === B.sculk_sensor || id === B.sculk_shrieker ? 5 : { deepslate_coal_ore: 1, deepslate_diamond_ore: 5, deepslate_emerald_ore: 5, deepslate_lapis_ore: 3, deepslate_redstone_ore: 2, coal_ore: 1, diamond_ore: 5, emerald_ore: 5, lapis_ore: 3, redstone_ore: 2, nether_quartz_ore: 2, nether_gold_ore: 1 }[b.name];
       if (xp && canHarvest) this.spawnXP(x + 0.5, y + 0.5, z + 0.5, xp);
       this.stats.broken++;
       if (b.name.endsWith('_log')) this.achieve('¡Consigue madera!');
-      if (b.name === 'diamond_ore' && canHarvest) this.achieve('¡Diamantes!');
+      if ((b.name === 'diamond_ore' || b.name === 'deepslate_diamond_ore') && canHarvest) this.achieve('¡Diamantes!');
       if (b.name === 'stone' && canHarvest) this.achieve('La edad de piedra');
     }
     // upper part of double plants / sugar cane / cactus
@@ -720,7 +738,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       const id = w.getBlock(bx, by, bz);
       if (!id) continue;
       const b = BLOCKS[id];
-      if (b.hardness < 0 || id === B.obsidian || id === B.crying_obsidian || id === B.end_portal_frame || id === B.water || id === B.lava) continue;
+      if (b.hardness < 0 || id === B.obsidian || id === B.crying_obsidian || id === B.end_portal_frame || id === B.water || id === B.lava || WATERLOG[id]) continue;
       const res = Math.min(b.hardness * 2.5, 6);
       const intensity = power * (0.7 + Math.random() * 0.6) - d * 0.75 - res * 0.3;
       if (intensity <= 0) continue;
@@ -758,6 +776,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     if (!t || t.type !== type) {
       t = type === 'chest' ? { type, items: new Array(27).fill(null) }
         : type === 'dispenser' ? { type, items: new Array(9).fill(null) }
+        : type === 'jukebox' ? { type, disc: null } : type === 'campfire' ? { type, food: [null, null, null, null] }
         : type === 'hopper' ? { type, items: new Array(5).fill(null) }
         : type === 'brewing' ? { type, items: [null, null, null, null, null], fuel: 0, time: 0 }
           : { type, items: [null, null, null], burn: 0, burnMax: 0, cook: 0, xp: 0 };
@@ -784,6 +803,29 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     if (w.getBlock(x, by + 1, z) === id) w.setBlock(x, by + 1, z, id, nm | 4, { noUpdate: true, redstone: true });
     this.sfx('door', x, y, z);
   }
+  placeCrystal(x, y, z) { this.addEntity(new EndCrystal(this, x + 0.5, y, z + 0.5)); }
+  beaconLevel(x, y, z) {
+    const ok = new Set([B.iron_block, B.gold_block, B.diamond_block, B.emerald_block, B.netherite_block]);
+    let lv = 0;
+    for (let r = 1; r <= 4; r++) { for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) if (!ok.has(this.world.getBlock(x + dx, y - r, z + dz))) return lv; lv = r; }
+    return lv;
+  }
+  activateBeacon(x, y, z) {
+    const lv = this.beaconLevel(x, y, z), t = this.getTile(x, y, z, 'jukebox');
+    if (!lv) { this.chat('El faro necesita una pirámide de bloques de hierro, oro, diamante, esmeralda o netherita.'); return; }
+    const list = [['speed', 'Velocidad'], ['haste', 'Prisa minera'], ['resistance', 'Resistencia'], ['jump_boost', 'Supersalto'], ['strength', 'Fuerza'], ['regeneration', 'Regeneración']].slice(0, [0, 2, 4, 5, 6][lv]);
+    t.fx = ((t.fx ?? -1) + 1) % list.length; t.effect = list[t.fx][0];
+    this.chat(`Faro (nivel ${lv}): ${list[t.fx][1]}`); this.sfx('levelup');
+  }
+  tickBeacons() {
+    for (const [k, t] of this.world.tiles) {
+      if (!t.effect) continue;
+      const [x, y, z] = k.split(',').map(Number);
+      if (this.world.isLoaded(x, z) && this.world.getBlock(x, y, z) !== B.beacon) { this.world.tiles.delete(k); continue; }
+      const p = this.player.pos; if (Math.hypot(p.x - x, p.z - z) > 50 || !this.world.isLoaded(x, z)) continue;
+      const lv = this.beaconLevel(x, y, z); if (lv) this.player.addEffect(t.effect, 12, lv >= 4 ? 1 : 0);
+    }
+  }
   igniteTNT(x, y, z) { this.world.setBlock(x, y, z, 0); this.addEntity(new PrimedTNT(this, x, y, z)); this.sfx('fuse', x, y, z); }
   playNote(x, y, z, m) {
     const below = BLOCKS[this.world.getBlock(x, y - 1, z)]?.name ?? '';
@@ -808,7 +850,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     const pos = new THREE.Vector3(x + 0.5 + dx * 0.7, y + 0.5 + dy * 0.7, z + 0.5 + dz * 0.7);
     const dir = new THREE.Vector3(dx, dy + 0.1, dz);
     if (!dropper) {
-      const throwKind = { arrow: 'arrow', snowball: 'snowball', egg: 'egg', splash_potion: 'splash', experience_bottle: 'xp_bottle' }[it.name];
+      const throwKind = { arrow: 'arrow', snowball: 'snowball', egg: 'egg', splash_potion: 'splash', experience_bottle: 'xp_bottle', wind_charge: 'wind_charge' }[it.name];
       if (throwKind) { const pr = new Projectile(this, throwKind, pos, dir.multiplyScalar(throwKind === 'arrow' ? 40 : 18), null); if (throwKind === 'splash') pr.potion = s.data?.potion; this.addEntity(pr); take(); this.sfx('bow'); return; }
       if (it.name === 'fire_charge' || it.name === 'flint_and_steel') { if (!w.getBlock(fx, fy, fz)) w.setBlock(fx, fy, fz, B.fire); if (it.name === 'fire_charge') take(); return; }
       if (it.name === 'water_bucket' || it.name === 'lava_bucket') { if (!w.getBlock(fx, fy, fz) || BLOCKS[w.getBlock(fx, fy, fz)].replaceable) { w.setBlock(fx, fy, fz, it.name === 'water_bucket' ? B.water : B.lava); t.items[i] = { id: I.bucket, count: 1, dmg: 0 }; } return; }
@@ -995,9 +1037,9 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
         // water creatures
         const wet = w.getBlock(x, surf, z) === B.water || w.getBlock(x, surf + 1, z) === B.water;
         if (passive < 18 && Math.random() < 0.12) {
-          const wy = (() => { for (let yy = 70; yy > 30; yy--) if (w.getBlock(x, yy, z) === B.water && w.getBlock(x, yy - 3, z) === B.water) return yy - 2; return -1; })();
+          const wy = (() => { for (let yy = 70; yy > 20; yy--) if (WATER[w.getBlock(x, yy, z)] && WATER[w.getBlock(x, yy - 3, z)]) return yy - 2; return -1; })();
           if (wy > 0) {
-            const warm = biome === 20, cold = biome === 21 || biome === 7 || biome === 5;
+            const warm = biome === 20 || biome === 27, cold = COLD.has(biome) || biome === 28;
             const r2 = Math.random();
             const type = warm ? (r2 < 0.5 ? 'tropical_fish' : r2 < 0.7 ? 'dolphin' : 'squid') : cold ? (r2 < 0.6 ? 'salmon' : 'squid') : (r2 < 0.45 ? 'cod' : r2 < 0.75 ? 'squid' : r2 < 0.85 ? 'dolphin' : r2 < 0.9 && hostile < 16 ? 'abyssal_eel' : 'cod');
             const n = type.endsWith('fish') || type === 'cod' || type === 'salmon' ? 3 : 1;
@@ -1006,21 +1048,21 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
           }
         }
         void wet;
-        if ((ground === B.grass_block || ground === B.sand || ground === B.snowy_grass || ground === B.mycelium || ground === B.mud) && passive < 12 && Math.random() < 0.15 && sky >= 9) {
+        if ((ground === B.grass_block || ground === B.sand || ground === B.snowy_grass || ground === B.mycelium || ground === B.mud || ground === B.podzol || ground === B.snow_block || ground === B.stone) && passive < 12 && Math.random() < 0.15 && sky >= 9) {
           const pools = {
             5: ['wolf', 'sheep', 'fox', 'rabbit', 'fox'], 7: ['rabbit', 'fox', 'polar_bear'], 19: ['polar_bear', 'rabbit'], 9: ['chicken', 'parrot', 'panda', 'parrot', 'pig'],
             6: ['rabbit'], 17: [], 3: ['pig', 'cow', 'sheep', 'chicken', 'wolf', 'bee'], 14: ['sheep', 'cow'], 15: ['bee', 'rabbit', 'sheep', 'pig'],
-            8: ['goat', 'llama', 'sheep'], 10: ['llama', 'horse', 'cow'], 11: ['frog', 'cow'], 18: ['frog', 'frog', 'cow'], 16: ['cow'], 1: ['turtle'],
+            8: ['goat', 'llama', 'sheep'], 10: ['llama', 'horse', 'cow'], 11: ['frog', 'cow'], 18: ['frog', 'frog', 'cow'], 16: ['cow'], 1: ['turtle'], 28: [], 29: ['polar_bear'], 30: [], 31: [], 32: ['goat'], 33: ['goat', 'llama'], 34: ['goat', 'rabbit'], 35: ['wolf', 'rabbit', 'fox'], 36: ['sheep', 'bee', 'goat', 'rabbit', 'horse'], 37: ['fox', 'rabbit', 'wolf', 'polar_bear'], 38: ['wolf', 'fox', 'sheep', 'rabbit'], 40: ['bee', 'rabbit', 'sheep', 'pig', 'bee'], 41: ['pig', 'cow', 'bee', 'sheep'], 42: ['panda', 'parrot', 'panda', 'chicken'], 43: ['llama'],
           };
           const pool = pools[biome] ?? ['pig', 'cow', 'sheep', 'chicken', 'horse', 'cow', 'sheep', 'bee', 'cat'];
           if (!pool.length) continue;
           let type = pool[(Math.random() * pool.length) | 0];
-          if (Math.random() < 0.04 && (biome === 2 || biome === 10)) type = 'villager';
+          if (Math.random() < 0.04 && (biome === 2 || biome === 10 || biome === 39)) type = 'villager';
           const n = type === 'villager' ? 2 : 2 + ((Math.random() * 3) | 0);
           for (let i = 0; i < n; i++) {
             const ox = x + ((Math.random() * 5) | 0) - 2, oz = z + ((Math.random() * 5) | 0) - 2;
             const sy = w.surfaceY(ox, oz);
-            if (sy > 0 && [B.grass_block, B.sand, B.snowy_grass, B.mycelium, B.mud].includes(w.getBlock(ox, sy, oz))) {
+            if (sy > 0 && [B.grass_block, B.sand, B.snowy_grass, B.mycelium, B.mud, B.podzol, B.snow_block, B.stone].includes(w.getBlock(ox, sy, oz))) {
               const colors = ['white', 'white', 'white', 'white', 'white', 'gray', 'light_gray', 'black', 'brown', 'pink'];
               this.spawnMob(type, ox + 0.5, sy + 1, oz + 0.5, { woolColor: colors[(Math.random() * colors.length) | 0], baby: Math.random() < 0.08 });
             }
@@ -1034,7 +1076,8 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
         // night wraiths hunt players who haven't slept for three nights
         if (this.daysAwake >= 3 && this.daylightLevel < 0.4 && hostile < 16 && Math.random() < 0.04 && p.pos.y > 50 && this.difficulty !== 'peaceful') { this.spawnMob('night_wraith', p.pos.x + (Math.random() - 0.5) * 20, p.pos.y + 20, p.pos.z + (Math.random() - 0.5) * 20); }
         // hostile: random y below surface in darkness
-        const y = Math.random() < 0.5 ? surf + 1 : 5 + ((Math.random() * Math.max(1, surf - 5)) | 0);
+        const yLo = Math.max(w.minY + 2, Math.floor(p.pos.y) - 28), yHi = Math.max(yLo + 1, Math.min(surf, Math.floor(p.pos.y) + 28));
+        const y = Math.random() < (p.pos.y < surf - 20 ? 0.15 : 0.5) ? surf + 1 : yLo + ((Math.random() * (yHi - yLo)) | 0);
         if (!SOLID[w.getBlock(x, y - 1, z)] || w.getBlock(x, y, z) || w.getBlock(x, y + 1, z)) continue;
         const l = w.getLight(x, y, z);
         const eff = Math.max((l >> 4) * this.daylightLevel, l & 15);
@@ -1043,9 +1086,10 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
         let type = y < 40 && r < 0.05 ? 'slime' : r < 0.03 ? 'zombie_villager' : r < 0.3 ? 'zombie' : r < 0.55 ? 'skeleton' : r < 0.77 ? 'creeper' : r < 0.94 ? 'spider' : r < 0.985 ? 'enderman' : 'witch';
         const hb = w.biomeAt(x, z);
         if (type === 'zombie' && hb === 6 && y >= surf) type = 'husk';
-        if (type === 'skeleton' && (hb === 7 || hb === 19 || hb === 21) && y >= surf) type = 'stray';
+        if (type === 'skeleton' && SNOWY.has(hb) && y >= surf) type = 'stray';
         if (type === 'zombie' && w.getBlock(x, y, z) === B.water) type = 'drowned';
         if (y < 30 && Math.random() < 0.04) type = 'silverfish';
+        if (y < surf - 6 && w.gen.caveBiome(x, y, z) === 3) continue; // nothing dares to live in the deep dark
         if (hb === 16) continue; // mushroom islands are safe
         if (type === 'enderman' && (w.getBlock(x, y + 2, z))) continue;
         this.spawnMob(type, x + 0.5, y, z + 0.5);
@@ -1261,7 +1305,10 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       playSound(name, 1 - d / 24);
     } else playSound(name);
   }
-  biomeName(x, z) { return BIOMES[this.world.biomeAt(x, z)]?.name ?? '?'; }
+  biomeName(x, z) {
+    const y = Math.floor(this.player?.pos.y ?? 99), w = this.world, c = w.gen.caveBiome(x, y, z);
+    return c && y < w.surfaceY(x, z) - 6 ? CAVE_NAMES[c] : BIOMES[w.biomeAt(x, z)]?.name ?? '?';
+  }
 
   onPlayerDeath() {
     playSound('hurt');
@@ -1410,12 +1457,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       const sunDir = new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0.28).normalize();
       const lightDir = sunUp > -0.05 ? sunDir : sunDir.clone().negate();
       U.sunDir.value.copy(lightDir.y < 0.06 ? lightDir.clone().setY(0.06).normalize() : lightDir);
-      if (sunUp > -0.05) {
-        const low = Math.max(0, 1 - sunUp * 3);
-        U.sunColor.value.setRGB(1.0, 0.92 - low * 0.35, 0.8 - low * 0.55).multiplyScalar(Math.min(1, 0.25 + sunUp * 3) * (1 - rain * 0.8));
-      } else U.sunColor.value.setRGB(0.32, 0.38, 0.55).multiplyScalar(Math.min(1, -sunUp * 3) * (1 - rain * 0.8));
       U.hasSky.value = 1;
-      U.shadowStrength.value = 1 - rain * 0.7;
       const cam = this.camera.position;
       this.skyGroup.position.copy(cam);
       this.skyDome.position.copy(cam);
@@ -1435,7 +1477,6 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       this.daylightLevel = 0;
       U.daylight.value = 0;
       U.hasSky.value = 0;
-      U.sunColor.value.setRGB(0, 0, 0);
       // each Nether biome has its own haze; blend towards it as the player moves
       let target = d === 'nether' ? 0x3a0d0d : 0x15101e;
       if (d === 'nether' && this.player) {
@@ -1540,8 +1581,8 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     if (!pts.visible) return;
     const p = this.player.pos;
     const biome = this.world.biomeAt(Math.floor(p.x), Math.floor(p.z));
-    const snow = biome === 7 || p.y > 105 || (biome === 5 && p.y > 90);
-    const desert = biome === 6 || biome === 10;
+    const snow = SNOWY.has(biome) || p.y > (this.meta?.gen ? 150 : 105) || (biome === 5 && p.y > 100);
+    const desert = DRY.has(biome);
     if (desert) { pts.visible = false; return; }
     const pos = pts.geometry.attributes.position;
     const n = pos.count / 2;
@@ -1563,7 +1604,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
         x = p.x + (Math.random() - 0.5) * 36; z = p.z + (Math.random() - 0.5) * 36; y = p.y + 8 + Math.random() * 14;
         const gx = Math.floor(x), gz = Math.floor(z);
         let top = this.world.isLoaded(gx, gz) ? this.world.surfaceY(gx, gz) + 1 : -999;
-        for (let yy = 127; yy > top; yy--) { const id = this.world.getBlock(gx, yy, gz); if (id && (OPAQUE[id] || BLOCKS[id].name.endsWith('_leaves'))) { top = yy + 1; break; } }
+        for (let yy = Math.min(CH - 1, top + 40); yy > top; yy--) { const id = this.world.getBlock(gx, yy, gz); if (id && (OPAQUE[id] || BLOCKS[id].name.endsWith('_leaves'))) { top = yy + 1; break; } }
         this.dropGround[i] = top;
         if (top > y) y = -999;
         if (!snow && top > p.y - 6 && Math.random() < 0.02) this.particles.spawn(x, top + 0.05, z, new THREE.Color(0x9ab4e0), new THREE.Vector3(0, 1.5, 0), 0.2, 0.05, 8);
@@ -1573,6 +1614,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       pos.setXYZ(i * 2 + 1, x + (snow ? 0.08 : 0.02), y + len, z);
     }
     pos.needsUpdate = true;
+    this.weather.snowing = snow;
     pts.material.color.set(snow ? 0xffffff : 0x9ab8e8);
     pts.material.opacity = (snow ? 0.9 : 0.55) * Math.min(1, rain * 1.5);
     pts.material.linewidth = 1;
@@ -1614,6 +1656,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     let fov = this.options.fov;
     if (p.sprinting) fov *= 1.12;
     if (p.flying && p.sprinting) fov *= 1.05;
+    if (p.using?.kind === 'spy') fov *= 0.14;
     if (p.using?.kind === 'bow') fov *= 1 - Math.min(1, p.using.time) * 0.15;
     this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 10);
     this.camera.updateProjectionMatrix();
@@ -1729,6 +1772,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     this.world.tick();
     this.redstone?.update();
     if (this.world.tickCount % 2 === 0) this.tickFurnaces();
+    if (this.world.tickCount % 20 === 0) { tickCampfires(this, 1, SMELTING); this.tickBeacons(); }
     if (this.world.tickCount % 20 === 0 && this.player && !this.player.dead) { this.spawnTick(); this.structureTick(); }
   }
 
@@ -1736,7 +1780,9 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     requestAnimationFrame((t) => this.loop(t));
     let dt = (now - this.last) / 1000;
     this.last = now;
+    this.rawDt = dt;
     if (dt > 0.25) dt = 0.25; // keep the simulation real-time on slow devices (physics is sub-stepped)
+    this.frameDt = dt;
     this.frames++; this.fpsTime += dt;
     if (this.fpsTime >= 1) { this.fps = this.frames; this.frames = 0; this.fpsTime = 0; }
     if (!this.world) return;
@@ -1774,6 +1820,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     const pp = this.player?.pos ?? this.camera.position;
     this.world.processDirty(pp.x, pp.z, 6);
     this.updateCamera(dt);
+    this.world.cullSections(this.camera.position);
     this.updateSky(dt);
     this.updateWeather(dt);
     if (this.player) { this.updateHand(dt); this.updateSelection(); }
@@ -1781,28 +1828,54 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
     this.render();
   }
 
+  /** quality of the shaders in use: 0 classic, 1 low, 2 high, 3 ultra */
+  get gfxLevel() { return this.gfx && this.world ? this.options.gfx | 0 : 0; }
+
   render() {
-    const useShaders = this.options.shaders && this.pipeline && this.world;
-    worldUniforms.shaderOn.value = useShaders ? 1 : 0;
-    this.renderer.setRenderTarget(null);
-    this.renderer.clear();
-    if (useShaders) {
-      const center = this.player ? this.player.pos.clone() : this.camera.position.clone();
-      center.set(Math.floor(center.x), Math.floor(center.y), Math.floor(center.z));
-      if (this.dim === 'overworld') {
-        this.shadowFrame = (this.shadowFrame ?? 0) + 1;
-        if (this.shadowFrame % (this.touch ? 3 : 1) === 0) this.pipeline.renderShadows(this.scene, this.world.group, center, worldUniforms.sunDir.value);
-      }
-      const sunPos = this.camera.position.clone().addScaledVector(worldUniforms.sunDir.value, 300);
-      const sunVisible = this.dim === 'overworld' && Math.sin((this.time % 24000) / 24000 * Math.PI * 2) > -0.02;
-      this.pipeline.renderScene(this.scene, this.camera, sunPos, sunVisible && this.weather.rain < 0.5, !!this.player?.headInWater);
-      this.renderer.setRenderTarget(null);
-    } else this.renderer.render(this.scene, this.camera);
-    if (this.player && (this.hand.visible || this.fireOverlay.visible)) {
-      this.renderer.clearDepth();
-      this.handCamera.fov = 70;
-      this.renderer.render(this.handScene, this.handCamera);
+    const q = this.gfxLevel, r = this.renderer, U = worldUniforms;
+    this.gfx?.setQuality(q);
+    if (q !== this.lastGfx) { // looks that depend on the renderer
+      if (!q !== !this.lastGfx && !this.options.fancy && this.world?.chunks.size) this.remeshAll(); // see-through leaves
+      this.lastGfx = q; this.moon.material.color.setScalar(q ? 2.2 : 1); this.handLights ??= this.handScene.children.filter((o) => o.isLight).map((o) => [o, o.intensity]);
     }
+    r.setRenderTarget(null); r.setClearColor(0, 1); r.clear();
+    if (q) {
+      const p = this.player, cam = this.camera.position, sky = this.dim === 'overworld', a = (this.time % 24000) / 24000 * Math.PI * 2;
+      const sun = new THREE.Vector3(Math.cos(a), Math.sin(a), 0.28).normalize(), l = this.world.getLight(Math.floor(cam.x), Math.floor(cam.y), Math.floor(cam.z)), open = sky ? (l >> 4) / 15 : 0;
+      this.eyeSky = (this.eyeSky ?? open) + (open - (this.eyeSky ?? open)) * Math.min(1, this.frameDt * 2.5);
+      const held = Math.max(...[p?.heldItem()?.id, p?.offhand?.id].map((id) => (id < 1024 ? BLOCKS[id]?.light ?? 0 : 0)), 0) / 15, soul = /soul|warped/.test(BLOCKS[p?.heldItem()?.id]?.name ?? '');
+      const actors = new Set(this.entities.map((e) => e.mesh)); if (this.playerModel?.root.visible) actors.add(this.playerModel.root);
+      const ph = Math.floor((this.time + 6000) / 24000) % 8, daylit = Math.max(0, Math.min(1, sun.y * 4 + 0.3)) * (1 - this.weather.rain * 0.6);
+      this.sun.visible = false; this.skyDome.visible = false; this.clouds.mesh.visible = false;
+      this.particles.mesh.material.color.setScalar(sky ? 0.7 + 2.6 * daylit * this.eyeSky : 1.2); this.precip.material.color.set(this.weather.snowing ? 0xffffff : 0x9ab8e8).multiplyScalar(0.12 + 1.5 * daylit);
+      const biome = p?.headInWater ? biomeColors(this.world.biomeAt(Math.floor(cam.x), Math.floor(cam.z))).water : 0x3f76e4; U.waterTint?.value.set(biome);
+      this.gfx.render(this.scene, {
+        world: this.world, group: this.world.group, actors, camera: this.camera, sky, end: this.dim === 'end', sunY: sun.y, trueSun: sun, moon: Math.abs(ph - 4) / 4, flash: sky ? this.flash : 0, underwater: !!p?.headInWater, inLava: !!p?.headInLava,
+        drift: this.clouds.drift, clouds: this.options.clouds, eyeSky: this.eyeSky, held: new THREE.Vector3(...(soul ? [0.3, 1.1, 1.4] : [1.7, 0.95, 0.42])).multiplyScalar(held * 1.3), dt: this.frameDt, radius: (p ? this.options.renderDistance : 5) * CS, sunClear: 1,
+      });
+      r.setRenderTarget(null);
+      this.autoScale();
+    } else r.render(this.scene, this.camera);
+    if (this.player && (this.hand.visible || this.fireOverlay.visible)) {
+      r.clearDepth();
+      this.handCamera.fov = 70;
+      r.render(this.handScene, this.handCamera);
+    }
+  }
+
+  /** shaders on a slow machine: lower the internal resolution first, then the quality */
+  autoScale() {
+    if (this.options.gfxAuto === false || document.hidden || !this.running || !this.frameDt) return;
+    const s = this.perf ??= { t: 0, n: 0, slow: 0 };
+    if (this.gfx.pending > 3) { s.t = s.n = 0; return; } // still loading terrain: not representative
+    s.t += this.rawDt; s.n++;
+    if (s.t < 3) return;
+    const fps = s.n / s.t; s.t = s.n = 0;
+    if (fps < 32) s.slow++; else { s.slow = 0; if (fps > 57 && this.gfx.scale < 1 && (s.good = (s.good ?? 0) + 1) > 6) { s.good = 0; this.gfx.scale = Math.min(1, this.gfx.scale + 0.1); this.gfx.resize(); } return; }
+    if (s.slow < 2) return;
+    s.slow = 0; s.good = -20;
+    if (this.gfx.scale > 0.55) { this.gfx.scale = Math.max(0.5, this.gfx.scale - 0.17); this.gfx.resize(); return; }
+    if (fps < 20 && this.options.gfx > 0) { this.options.gfx--; this.gfx.scale = this.options.gfx ? 0.75 : 1; this.gfx.resize(); this.saveOptions(); this.chat(`Tu equipo va justo: calidad de shaders bajada a "${GFX_NAMES[this.options.gfx]}". Puedes cambiarla en Opciones.`); }
   }
 
   // inventory player preview
@@ -2007,8 +2080,8 @@ function drawLogo(c) {
 
 // ---------------------------------------------------------------- storage helpers
 function loadOptions() {
-  const def = { fov: 70, renderDistance: IS_TOUCH ? 4 : 6, sensitivity: 100, volume: 60, guiScale: IS_TOUCH ? (Math.min(innerWidth, innerHeight) < 500 ? 1.5 : 2) : 2, difficulty: 'normal', bobbing: true, clouds: !IS_TOUCH, shaders: false, fancy: false, particles: true };
-  try { return { ...def, ...JSON.parse(localStorage.getItem('mc_options') || '{}') }; } catch { return def; }
+  const def = { fov: 70, renderDistance: IS_TOUCH ? 4 : 6, sensitivity: 100, volume: 60, guiScale: IS_TOUCH ? (Math.min(innerWidth, innerHeight) < 500 ? 1.5 : 2) : 2, difficulty: 'normal', bobbing: true, clouds: !IS_TOUCH, gfx: IS_TOUCH ? 0 : 2, fancy: false, particles: true };
+  try { const o = JSON.parse(localStorage.getItem('mc_options') || '{}'); delete o.shaders; return { ...def, ...o }; } catch { return def; }
 }
 function listWorlds() { try { return JSON.parse(localStorage.getItem('mc_worlds') || '[]').sort((a, b) => b.lastPlayed - a.lastPlayed); } catch { return []; } }
 function saveWorldMeta(meta) {

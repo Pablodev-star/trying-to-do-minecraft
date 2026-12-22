@@ -4,7 +4,8 @@ import { BLOCKS, B, ITEMS, I, sameKind } from './registry.js';
 import { moveEntity, aabbIntersectsBlocks } from './physics.js';
 import { buildModel, setTint } from './models.js';
 import { atlasCanvas, tileUV, itemSpriteCanvas, tileCanvas } from './textures.js';
-import { SOLID, worldUniforms } from './world.js';
+import { shapeBoxes } from './shapes.js';
+import { SOLID, WATER, worldUniforms } from './world.js';
 import { makeFireShell } from './shaders.js';
 import { PROFESSIONS, JOB_BLOCK, initVillager, restock } from './villagers.js';
 
@@ -24,6 +25,8 @@ function texName(b, face) {
 export function makeBlockMesh(id, size = 1) {
   const b = BLOCKS[id];
   if (b.render === 'cross') return makeSpriteMesh(id, size);
+  if (FLAT_ITEM.has(b.shape) || FLAT_ITEM.has(b.name)) return makeSpriteMesh(id, size);
+  if (b.shape || b.box) return makeShapedMesh(b, size);
   const geo = new THREE.BoxGeometry(size, size, size);
   const uv = geo.attributes.uv;
   // BoxGeometry face order: +x,-x,+y,-y,+z,-z ; 4 verts each
@@ -37,8 +40,31 @@ export function makeBlockMesh(id, size = 1) {
   }
   const mat = blockMat.clone();
   const mesh = new THREE.Mesh(geo, mat);
-  if (b.tint) mat.color.setHex(b.tint.startsWith('foliage') ? 0x77ab2f : b.tint === 'water' ? 0x3f76e4 : 0xffffff);
+  if (b.tint === 'grass_top') { const c = new Float32Array(72).fill(1); for (let i = 8; i < 12; i++) { c[i * 3] = 0.19; c[i * 3 + 1] = 0.53; c[i * 3 + 2] = 0.1; } geo.setAttribute('color', new THREE.BufferAttribute(c, 3)); mat.vertexColors = true; }
+  else if (b.tint) mat.color.setHex(b.tint.startsWith('foliage') ? 0x77ab2f : b.tint === 'water' ? 0x3f76e4 : 0xffffff);
   return mesh;
+}
+const FLAT_ITEM = new Set(['door', 'torch', 'pane', 'vine', 'painting', 'rail', 'wire', 'bamboo', 'ladder', 'lantern', 'soul_lantern', 'chain', 'lily_pad', 'pink_petals']);
+// one mesh with every box of a slab, wall, fence gate...
+function makeShapedMesh(b, size) {
+  const pos = [], uvs = [], nor = [], ix = [];
+  const conn = b.shape === 'wall' || b.shape === 'fence' ? (dx, dy) => (dx && !dy ? b.id : 0) : () => 0;
+  for (const bx of shapeBoxes(b, b.shape === 'stairs' ? 1 : 0, conn)) {
+    const [x0, y0, z0, x1, y1, z1] = bx, g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0), base = pos.length / 3;
+    g.translate((x0 + x1) / 2 - 0.5, (y0 + y1) / 2 - 0.5, (z0 + z1) / 2 - 0.5);
+    const P = g.attributes.position, N = g.attributes.normal;
+    for (let i = 0; i < 24; i++) {
+      const f = i >> 2, [u0, v0, s] = tileUV(bx.tex ?? texName(b, f)), x = P.getX(i) + 0.5, y = P.getY(i) + 0.5, z = P.getZ(i) + 0.5;
+      const [u, v] = f < 2 ? [f ? z : 1 - z, 1 - y] : f < 4 ? [x, z] : [f === 4 ? x : 1 - x, 1 - y];
+      pos.push((x - 0.5) * size, (y - 0.5) * size, (z - 0.5) * size); nor.push(N.getX(i), N.getY(i), N.getZ(i));
+      uvs.push(u0 + Math.min(0.999, Math.max(0.001, u)) * s, v0 + Math.min(0.999, Math.max(0.001, v)) * s);
+    }
+    for (const i of g.index.array) ix.push(i + base);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); geo.setIndex(ix);
+  const mat = blockMat.clone(); if (b.tint) mat.color.setHex(b.tint.startsWith('foliage') ? 0x77ab2f : 0xffffff);
+  return new THREE.Mesh(geo, mat);
 }
 export function makeSpriteMesh(id, size = 1) {
   const name = ITEMS[id]?.name;
@@ -76,7 +102,7 @@ export class Entity {
   get world() { return this.game.world; }
   physics(dt, gravity = GRAV, drag = 0.98) {
     const w = this.world;
-    this.inWater = aabbIntersectsBlocks(w, this.pos.x - this.w / 2, this.pos.y, this.pos.z - this.w / 2, this.pos.x + this.w / 2, this.pos.y + this.h * 0.6, this.pos.z + this.w / 2, (id) => id === B.water);
+    this.inWater = aabbIntersectsBlocks(w, this.pos.x - this.w / 2, this.pos.y, this.pos.z - this.w / 2, this.pos.x + this.w / 2, this.pos.y + this.h * 0.6, this.pos.z + this.w / 2, (id) => WATER[id] === 1);
     this.inLava = aabbIntersectsBlocks(w, this.pos.x - this.w / 2, this.pos.y, this.pos.z - this.w / 2, this.pos.x + this.w / 2, this.pos.y + this.h * 0.6, this.pos.z + this.w / 2, (id) => id === B.lava);
     if (this.inWater || this.inLava) {
       this.vel.y -= gravity * 0.15 * dt;
@@ -88,6 +114,7 @@ export class Entity {
     else { this.vel.x *= drag ** (dt * 20); this.vel.z *= drag ** (dt * 20); }
   }
   lightAt() {
+    if (this.game.gfxLevel) return 1; // the shaders light entities per pixel
     const l = this.world.getLight(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.5), Math.floor(this.pos.z));
     const s = (l >> 4) / 15 * this.game.daylightLevel, b = (l & 15) / 15;
     return Math.max(0.12, Math.max(s, b, this.game.dimAmbient));
@@ -112,8 +139,8 @@ export class Entity {
       if (SOLID[id]) { const bb = BLOCKS[id].shape === 'slab' && !(w.getMeta(fx, y, fz) & 8) ? 0.5 : 1; top = y + bb; if (top > this.pos.y + 0.01) top = y + 1; break; }
     }
     const h = top == null ? 9 : this.pos.y - top;
-    const vis = !this.dead && h < 3 && h > -0.2 && worldUniforms.shaderOn.value < 0.5 && !this.inWater;
-    this.shadow.visible = vis;
+    const vis = !this.dead && h < 3 && h > -0.2 && !this.inWater;
+    this.shadow.visible = vis && !this.game.gfxLevel;
     if (!vis) return;
     this.shadow.position.y = top - this.pos.y + 0.015;
     this.shadow.material.opacity = 0.5 * (1 - h / 3) * Math.min(1, this.lightAt() * 1.5);
@@ -152,7 +179,7 @@ export class ItemEntity extends Entity {
     this.physics(dt, 24, 0.95);
     if (this.inWater) this.vel.y += 30 * dt;
     if (this.inLava) { this.remove = true; this.game.sfx('fizz'); }
-    if (this.age > 300 || this.pos.y < -64) this.remove = true;
+    if (this.age > 300 || this.pos.y < this.game.world.minY - 64) this.remove = true;
     this.inner.rotation.y += dt * 1.5;
     this.inner.position.y = 0.2 + Math.sin(this.age * 2 + this.bob) * 0.06;
     const l = this.lightAt();
@@ -183,7 +210,7 @@ export class FallingBlock extends Entity {
     if (this.onGround || this.age > 20) {
       const x = Math.floor(this.pos.x), y = Math.floor(this.pos.y + 0.5), z = Math.floor(this.pos.z);
       const cur = this.world.getBlock(x, y, z);
-      if (cur === 0 || BLOCKS[cur].replaceable) this.world.setBlock(x, y, z, this.block);
+      if (cur === 0 || BLOCKS[cur].replaceable || WATER[cur]) this.world.setBlock(x, y, z, this.block);
       else this.game.spawnItem(this.pos.x, this.pos.y, this.pos.z, { id: this.block, count: 1 });
       this.remove = true;
     }
@@ -217,12 +244,18 @@ export class Projectile extends Entity {
     this.vel.copy(vel);
     this.w = 0.25; this.h = 0.25;
     this.stuck = false;
-    const g = { levitation_bolt: 0, water_bolt: 0, spit: 0.03, ash_skull: 0, arrow: 0.05, snowball: 0.03, egg: 0.03, ender_pearl: 0.03, fireball: 0, small_fireball: 0, potion: 0.05, splash: 0.05, xp_bottle: 0.05, eye: 0 }[kind] ?? 0.03;
+    const g = { levitation_bolt: 0, water_bolt: 0, spit: 0.03, ash_skull: 0, arrow: 0.05, snowball: 0.03, egg: 0.03, ender_pearl: 0.03, fireball: 0, small_fireball: 0, potion: 0.05, splash: 0.05, xp_bottle: 0.05, eye: 0, trident: 0.05, wind_charge: 0 }[kind] ?? 0.03;
     this.grav = g * 400;
     if (kind === 'arrow') {
       const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.6), new THREE.MeshLambertMaterial({ color: 0x8a6436 }));
       const tip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.1), new THREE.MeshLambertMaterial({ color: 0x9a9a9a }));
       tip.position.z = 0.3; shaft.add(tip);
+      this.inner = shaft;
+    } else if (kind === 'trident') {
+      const mat = new THREE.MeshLambertMaterial({ color: 0x3a9a90 });
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1.5), mat);
+      for (const x of [-0.14, 0, 0.14]) { const t = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.4), mat); t.position.set(x, 0, 0.85); shaft.add(t); }
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.05, 0.05), mat); bar.position.z = 0.66; shaft.add(bar);
       this.inner = shaft;
     } else if (kind === 'levitation_bolt' || kind === 'water_bolt' || kind === 'spit' || kind === 'ash_skull') {
       const col = { levitation_bolt: 0xf0e0ff, water_bolt: 0x5ac8e8, spit: 0xe8e8d8, ash_skull: 0x2a2626 }[kind];
@@ -234,7 +267,7 @@ export class Projectile extends Entity {
       this.inner = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshBasicMaterial({ color: kind === 'fireball' ? 0xff7a1a : 0xffb030 }));
       this.w = this.h = s;
     } else {
-      const id = { snowball: I.snowball, egg: I.egg, ender_pearl: I.ender_pearl, potion: I.splash_potion, splash: I.splash_potion, xp_bottle: I.experience_bottle, eye: I.ender_eye }[kind];
+      const id = { snowball: I.snowball, egg: I.egg, ender_pearl: I.ender_pearl, potion: I.splash_potion, splash: I.splash_potion, xp_bottle: I.experience_bottle, eye: I.ender_eye, wind_charge: I.wind_charge }[kind];
       this.inner = makeSpriteMesh(id, 0.35);
     }
     this.mesh.add(this.inner);
@@ -243,6 +276,7 @@ export class Projectile extends Entity {
     super.update(dt);
     if (this.age > 60) { this.remove = true; return; }
     if (this.kind === 'eye') return this.updateEye(dt);
+    if (this.kind === 'trident' && (this.returning || this.stuck)) return this.tridentReturn(dt);
     if (this.stuck) { if (this.age > 30) this.remove = true; return; }
     if (this.homing && this.game.player && this.age < 6) { const to = this.game.player.pos.clone().add(new THREE.Vector3(0, 1, 0)).sub(this.pos).normalize().multiplyScalar(8); this.vel.lerp(to, Math.min(1, dt * 1.5)); }
     this.vel.y -= this.grav * dt;
@@ -259,9 +293,9 @@ export class Projectile extends Entity {
       const id = this.world.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z));
       if (id && SOLID[id]) return this.impactBlock(id);
     }
-    if (this.kind === 'arrow') { this.inner.rotation.order = 'YXZ'; this.inner.rotation.y = Math.atan2(this.vel.x, this.vel.z); this.inner.rotation.x = -Math.atan2(this.vel.y, Math.hypot(this.vel.x, this.vel.z)); }
+    if (this.kind === 'arrow' || this.kind === 'trident') { this.inner.rotation.order = 'YXZ'; this.inner.rotation.y = Math.atan2(this.vel.x, this.vel.z); this.inner.rotation.x = -Math.atan2(this.vel.y, Math.hypot(this.vel.x, this.vel.z)); }
     else this.inner.rotation.y += dt * 4;
-    if (this.kind !== 'arrow' && this.inner.lookAt && this.game.camera) this.inner.lookAt(this.game.camera.position);
+    if (this.kind !== 'arrow' && this.kind !== 'trident' && this.inner.lookAt && this.game.camera) this.inner.lookAt(this.game.camera.position);
   }
   hits(e) {
     const hw = e.w / 2 + 0.15;
@@ -274,6 +308,8 @@ export class Projectile extends Entity {
       const dir = this.vel.clone().normalize().multiplyScalar(1 + (this.punch ?? 0) * 1.2);
       if (e.hurt(Math.max(2, Math.ceil(this.vel.length() / 60 * 9 * (this.power ?? 1))), this.owner, dir) && this.flame && e.fire != null) e.fire = Math.max(e.fire, 5);
     }
+    else if (k === 'trident') { e.hurt(9, this.owner, this.vel.clone().normalize()); this.vel.multiplyScalar(-0.1); this.returning = true; this.age = 0; return; }
+    else if (k === 'wind_charge') { this.windBurst(); }
     else if (k === 'levitation_bolt') { e.hurt(4, this.owner); if (e.addEffect) e.addEffect('levitation', 10, 0); }
     else if (k === 'water_bolt') e.hurt(6, this.owner, this.vel.clone().normalize());
     else if (k === 'spit') e.hurt(1, this.owner, this.vel.clone().normalize());
@@ -290,6 +326,8 @@ export class Projectile extends Entity {
   impactBlock(id) {
     const k = this.kind;
     if (k === 'arrow') { this.stuck = true; this.vel.set(0, 0, 0); this.age = 0; this.pickup = this.owner === this.game.player; return; }
+    if (k === 'trident') { this.stuck = true; this.vel.set(0, 0, 0); this.age = 0; this.game.sfx('anvil', this.pos.x, this.pos.y, this.pos.z); return; }
+    if (k === 'wind_charge') this.windBurst();
     if (k === 'fireball') this.game.explode(this.pos.x, this.pos.y, this.pos.z, 1, true);
     if (k === 'ash_skull') this.game.explode(this.pos.x, this.pos.y, this.pos.z, 1.2, false);
     if (k === 'small_fireball') { const p = this.pos.clone().sub(this.vel.clone().normalize().multiplyScalar(0.3)); const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); if (!this.world.getBlock(x, y, z)) this.world.setBlock(x, y, z, B.fire); }
@@ -299,6 +337,26 @@ export class Projectile extends Entity {
     if (k === 'xp_bottle') { this.game.spawnXP(this.pos.x, this.pos.y + 0.3, this.pos.z, 3 + Math.floor(Math.random() * 9)); this.game.sfx('glass'); }
     this.remove = true;
     void id;
+  }
+  // a gust that throws everybody (including whoever fired it) away
+  windBurst() {
+    const g = this.game;
+    g.sfx('teleport', this.pos.x, this.pos.y, this.pos.z);
+    g.particles?.burst(this.pos.x, this.pos.y, this.pos.z, 0xd8e8ff);
+    for (const e of [g.player, ...g.entities]) {
+      if (!e.vel || !e.pos || e === this || e.pos.distanceTo(this.pos) > 3.2) continue;
+      const d = e.pos.clone().add(new THREE.Vector3(0, (e.h ?? 1) * 0.6, 0)).sub(this.pos).normalize();
+      e.vel.x += d.x * 7; e.vel.z += d.z * 7; e.vel.y = Math.max(e.vel.y, 0) + 13; e.fallStart = null; e.windSafe = 3;
+    }
+  }
+  // the trident waits a moment where it landed and flies back to its owner
+  tridentReturn(dt) {
+    const p = this.game.player;
+    if (this.owner !== p) { if (this.age > 10) this.remove = true; return; }
+    if (this.age < 0.6) return;
+    const to = p.pos.clone().add(new THREE.Vector3(0, 1.1, 0)).sub(this.pos), d = to.length();
+    if (d < 1.2 || this.age > 20) { this.remove = true; if (this.stack && p.mode !== 'creative') { if (p.give(this.stack.id, 1, this.stack.dmg, this.stack.data)) this.game.spawnItem(p.pos.x, p.pos.y + 1, p.pos.z, this.stack); } this.game.sfx('pop'); return; }
+    to.normalize(); this.pos.addScaledVector(to, Math.min(d, 26 * dt)); this.inner.rotation.x += dt * 14;
   }
   pearlTeleport() {
     const p = this.game.player;
@@ -552,7 +610,7 @@ export class Mob extends Entity {
   // swimming creatures stay in water; out of it they flop and eventually suffocate
   aquaticAI(dt, p) {
     const w = this.world;
-    const inW = this.inWater || w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.2), Math.floor(this.pos.z)) === B.water;
+    const inW = this.inWater || WATER[w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.2), Math.floor(this.pos.z))] === 1;
     if (!inW) {
       this.dry = (this.dry ?? 0) + dt;
       if (this.onGround && Math.random() < dt * 3) { this.vel.y = 5; this.vel.x = (Math.random() - 0.5) * 3; this.vel.z = (Math.random() - 0.5) * 3; }
@@ -569,7 +627,7 @@ export class Mob extends Entity {
       } else if (this.panic > 0 && p.pos.distanceTo(this.pos) < 10) { this.panic -= dt; goal = this.pos.clone().add(this.pos.clone().sub(p.pos).normalize().multiplyScalar(6)); }
       if (!goal || this.pos.distanceTo(goal) < 1 || Math.random() < dt * 0.15) {
         goal = this.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 12));
-        if (w.getBlock(Math.floor(goal.x), Math.floor(goal.y), Math.floor(goal.z)) !== B.water) goal = null;
+        if (!WATER[w.getBlock(Math.floor(goal.x), Math.floor(goal.y), Math.floor(goal.z))]) goal = null;
         this.swimTarget = goal;
       }
       if (goal) {
@@ -577,7 +635,7 @@ export class Mob extends Entity {
         if (len > 0.1) { d.multiplyScalar(this.info.speed / len); this.vel.lerp(d, Math.min(1, dt * 2)); this.yaw = Math.atan2(this.vel.x, this.vel.z); }
       } else this.vel.multiplyScalar(Math.pow(0.3, dt));
       // stay below the surface
-      if (w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y + this.h + 0.2), Math.floor(this.pos.z)) !== B.water && this.vel.y > 0) this.vel.y = this.type === 'dolphin' && Math.random() < 0.01 ? 8 : -0.5;
+      if (!WATER[w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y + this.h + 0.2), Math.floor(this.pos.z))] && this.vel.y > 0) this.vel.y = this.type === 'dolphin' && Math.random() < 0.01 ? 8 : -0.5;
       moveEntity(this, w, this.vel.x * dt, this.vel.y * dt, this.vel.z * dt, 0);
     }
     for (const [n, pv] of Object.entries(this.parts)) {
@@ -688,7 +746,7 @@ export class Mob extends Entity {
       const l = this.world.getLight(Math.floor(this.pos.x), Math.floor(this.pos.y + 1.6), Math.floor(this.pos.z));
       if ((l >> 4) >= 15) this.fire = Math.max(this.fire, 3);
     }
-    if (this.pos.y < -40) { this.health = 0; this.die(null); return; }
+    if (this.pos.y < this.game.world.minY - 40) { this.health = 0; this.die(null); return; }
     if (this.type === 'enderman' && this.inWater) this.teleport();
     if (this.type === 'villager') this.villagerTick(dt);
     if (this.info.barters && !this.angry) {

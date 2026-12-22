@@ -8,7 +8,7 @@ const MAP = 256;            // cloud map size in cells (tiles)
 const CELL = 12;            // blocks per cell
 const THICK = 4;            // cloud thickness in blocks
 const VIEW = 24;            // cells drawn in each direction from the camera
-export const CLOUD_Y = 132;
+export const CLOUD_Y = 192;
 
 function makeMap(seed) {
   // two octaves of simplex noise, thresholded: big fluffy masses with ragged edges
@@ -86,9 +86,9 @@ void main(){
 
   /** cam: camera position; dt in seconds; bright 0..1; rain 0..1 */
   update(cam, dt, bright, rain, visible) {
+    this.drift += dt * 0.6; // blocks per second
     this.mesh.visible = visible;
     if (!visible) return;
-    this.drift += dt * 0.6; // blocks per second
     const wx = cam.x - this.drift;
     const ccx = Math.floor(wx / CELL), ccz = Math.floor(cam.z / CELL);
     const key = ccx + ',' + ccz;

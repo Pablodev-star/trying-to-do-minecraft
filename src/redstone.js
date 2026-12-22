@@ -2,6 +2,7 @@
 // comparators (compare/subtract), lamps, pistons, observers, dispensers/droppers, hoppers,
 // note blocks, TNT and doors. Recomputed on demand each tick when something changed.
 import { B, BLOCKS, ITEMS, I } from './registry.js';
+import { CH, MINY } from './worldgen.js';
 
 const DIRS6 = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]]; // meta6: down up north south west east
 const H4 = [[0, 0, 1], [-1, 0, 0], [0, 0, -1], [1, 0, 0]];                         // meta4 facing: S W N E (front faces player)
@@ -9,7 +10,9 @@ const key = (x, y, z) => `${x},${y},${z}`;
 const IMMOVABLE = new Set();
 export const REDSTONE_NAMES = new Set(['redstone_wire', 'redstone_torch', 'unlit_redstone_torch', 'lever', 'stone_button', 'oak_button', 'stone_pressure_plate', 'oak_pressure_plate',
   'repeater', 'powered_repeater', 'comparator', 'redstone_lamp', 'lit_redstone_lamp', 'piston', 'sticky_piston', 'piston_head', 'observer', 'dispenser', 'dropper', 'hopper',
-  'note_block', 'redstone_block', 'daylight_detector', 'tnt', 'oak_door', 'target', 'powered_rail', 'detector_rail', 'activator_rail', 'iron_door']);
+  'note_block', 'redstone_block', 'daylight_detector', 'tnt', 'target', 'powered_rail', 'detector_rail', 'activator_rail',
+  ...BLOCKS.filter((b) => ['door', 'gate', 'trapdoor', 'button', 'plate'].includes(b.shape)).map((b) => b.name)]);
+const OPENABLE = new Set(BLOCKS.filter((b) => b.shape === 'gate' || b.shape === 'trapdoor').map((b) => b.name)), DOORS = new Set(BLOCKS.filter((b) => b.shape === 'door').map((b) => b.name));
 
 export class Redstone {
   constructor(game) {
@@ -21,7 +24,7 @@ export class Redstone {
     this.powered = new Map();     // key of block -> {strong, weak}
     this.prevPowered = new Map(); // components previous state (for rising edges)
     this.torchBurn = new Map();
-    for (const n of ['obsidian', 'crying_obsidian', 'bedrock', 'end_portal_frame', 'end_portal_frame_eye', 'end_portal', 'nether_portal', 'chest', 'furnace', 'lit_furnace', 'barrel', 'brewing_stand', 'enchanting_table', 'spawner', 'hopper', 'dispenser', 'dropper', 'beacon', 'lit_smoker', 'smoker', 'blast_furnace', 'lit_blast_furnace', 'bed', 'oak_door', 'iron_door', 'piston_head']) if (B[n] != null) IMMOVABLE.add(B[n]);
+    for (const n of ['obsidian', 'crying_obsidian', 'bedrock', 'end_portal_frame', 'end_portal_frame_eye', 'end_portal', 'nether_portal', 'chest', 'furnace', 'lit_furnace', 'barrel', 'brewing_stand', 'enchanting_table', 'spawner', 'hopper', 'dispenser', 'dropper', 'beacon', 'lit_smoker', 'smoker', 'blast_furnace', 'lit_blast_furnace', 'bed', ...DOORS, 'piston_head', 'reinforced_deepslate', 'ender_chest', 'shulker_box', 'jukebox', 'campfire', 'soul_campfire']) if (B[n] != null) IMMOVABLE.add(B[n]);
   }
   get world() { return this.game.world; }
   isRS(id) { return REDSTONE_NAMES.has(BLOCKS[id]?.name); }
@@ -41,7 +44,7 @@ export class Redstone {
     if (this.positions.size) this.dirty = true;
   }
   scanChunk(c, CS) {
-    for (let i = 0; i < c.data.length; i++) if (this.isRS(c.data[i])) this.positions.add(key((i & 15) + c.cx * CS, i >> 8, ((i >> 4) & 15) + c.cz * CS));
+    for (let i = 0; i < c.data.length; i++) if (this.isRS(c.data[i])) this.positions.add(key((i & 15) + c.cx * CS, (i >> 8) + MINY, ((i >> 4) & 15) + c.cz * CS));
   }
   schedule(delayTicks, fn) { this.scheduled.push({ t: this.game.world.tickCount + delayTicks, fn }); }
 
@@ -52,8 +55,8 @@ export class Redstone {
     if (n === 'redstone_block') return 15;
     if (n === 'redstone_torch') { const att = this.torchAttach(x, y, z, meta); return (att[0] === nx && att[1] === ny && att[2] === nz) ? 0 : 15; }
     if (n === 'lever') return meta & 8 ? 15 : 0;
-    if (n === 'stone_button' || n === 'oak_button') return meta & 8 ? 15 : 0;
-    if (n === 'stone_pressure_plate' || n === 'oak_pressure_plate') return meta & 8 ? 15 : 0;
+    if (n.endsWith('_button')) return meta & 8 ? 15 : 0;
+    if (n.endsWith('_pressure_plate')) return meta & 8 ? 15 : 0;
     if (n === 'detector_rail') return meta & 8 ? 15 : 0;
     if (n === 'daylight_detector') return meta & 15;
     if (n === 'observer') { if (!(meta & 8)) return 0; const f = DIRS6[meta & 7]; return (x - f[0] === nx && y - f[1] === ny && z - f[2] === nz) ? 15 : 0; }
@@ -253,7 +256,11 @@ export class Redstone {
       this.prevPowered.set(k, p);
     } else if (n === 'tnt') {
       if (this.powerAt(x, y, z) > 0) g.igniteTNT?.(x, y, z);
-    } else if (n === 'oak_door' || n === 'iron_door') {
+    } else if (OPENABLE.has(n)) {
+      const p = this.powerAt(x, y, z) > 0;
+      if (p !== !!this.prevPowered.get(k) && p !== !!(m & 4)) { set(id, m ^ 4); g.sfx?.('door', x, y, z); }
+      this.prevPowered.set(k, p);
+    } else if (DOORS.has(n)) {
       if (m & 4) return; // top half follows bottom
       const p = this.powerAt(x, y, z) > 0 || this.powerAt(x, y + 1, z) > 0;
       const open = !!(m & 8);
@@ -275,7 +282,7 @@ export class Redstone {
   // tile entity of a container block (created on demand, like when it is opened)
   containerAt(x, y, z) {
     const n = BLOCKS[this.world.getBlock(x, y, z)]?.name;
-    const type = { chest: 'chest', barrel: 'chest', hopper: 'hopper', dispenser: 'dispenser', dropper: 'dispenser', furnace: 'furnace', lit_furnace: 'furnace', smoker: 'furnace', lit_smoker: 'furnace', blast_furnace: 'furnace', lit_blast_furnace: 'furnace', brewing_stand: 'brewing' }[n];
+    const type = { chest: 'chest', barrel: 'chest', shulker_box: 'chest', hopper: 'hopper', dispenser: 'dispenser', dropper: 'dispenser', furnace: 'furnace', lit_furnace: 'furnace', smoker: 'furnace', lit_smoker: 'furnace', blast_furnace: 'furnace', lit_blast_furnace: 'furnace', brewing_stand: 'brewing' }[n];
     return type ? this.game.getTile(x, y, z, type) : null;
   }
   sideInput(x, y, z) {
@@ -300,7 +307,7 @@ export class Redstone {
       line.push([cx, cy, cz, bid, w.getMeta(cx, cy, cz)]);
       cx += dx; cy += dy; cz += dz;
     }
-    if (cy < 0 || cy >= 128) return;
+    if (cy < w.minY || cy >= CH) return;
     const endId = w.getBlock(cx, cy, cz);
     if (endId && BLOCKS[endId].replaceable && endId !== 0) this.game.dropBlockItems(cx, cy, cz, endId);
     for (let i = line.length - 1; i >= 0; i--) {
@@ -357,7 +364,7 @@ export class Redstone {
       const id = w.getBlock(x, y, z);
       const n = BLOCKS[id]?.name;
       if (!(n?.endsWith('_pressure_plate') || n === 'detector_rail')) continue;
-      const wood = n === 'oak_pressure_plate' || n === 'detector_rail';
+      const wood = n !== 'stone_pressure_plate';
       const ents = [g.player, ...g.entities.filter((e) => wood || e.type)];
       const pressed = ents.some((e) => e?.pos && !e.dead && e.pos.x > x - 0.05 && e.pos.x < x + 1.05 && e.pos.z > z - 0.05 && e.pos.z < z + 1.05 && e.pos.y >= y - 0.1 && e.pos.y < y + 0.6 && (e !== g.player || g.player.mode !== 'spectator'));
       const m = w.getMeta(x, y, z);
