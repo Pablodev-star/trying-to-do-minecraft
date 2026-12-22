@@ -160,7 +160,10 @@ void main(){
   c += vec3(0.006, 0.0105, 0.024) * (0.65 + 0.8 * pow(1.0 - max(d.y, 0.0), 4.0));                          // night glow
   float md = max(dot(d, -trueSun), 0.0); c += vec3(0.05, 0.065, 0.1) * (pow(md, 40.0) * 0.6 + pow(md, 6.0) * 0.12) * smoothstep(0.1, -0.15, trueSun.y);
   float g = dot(c, vec3(0.25, 0.6, 0.15)); c = mix(c, vec3(g) * vec3(0.72, 0.78, 0.86) * 0.62, rain * 0.92);
-  c = max(mix(vec3(dot(c, vec3(0.25, 0.6, 0.15))), c, 1.0 + 0.26 * (1.0 - rain)), 0.0) * mix(vec3(1.0), vec3(1.1, 0.92, 0.95), smoothstep(0.3, 0.0, abs(trueSun.y)));
+  // low sun: the single-scattering sky loses all its blue and turns mustard; give back the peach of light scattered many times
+  float low = smoothstep(0.3, 0.02, abs(trueSun.y)), lum = dot(c, vec3(0.25, 0.6, 0.15));
+  c = max(mix(vec3(lum), c, 1.0 + 0.26 * (1.0 - rain) * (1.0 - low)), 0.0);
+  c = mix(c, lum * vec3(1.42, 0.9, 0.7), low * 0.6 * smoothstep(0.0, 0.5, (c.r - c.b) / max(c.r, 1e-4)));
   c += flash * vec3(1.2, 1.3, 1.8); if (d.y < 0.0) c *= mix(1.0, 0.8, smoothstep(0.0, -0.7, d.y));
   gl_FragColor = vec4(c, 1.0);
 }`;
