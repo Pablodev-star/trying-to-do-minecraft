@@ -409,7 +409,7 @@ export class World {
     const L = c.light, D = c.data;
     let top = L.length - 1;
     while (top >= 0 && D[top] === 0) top--;
-    top = Math.min(WH - 1, (top >> 8) + 1); // first layer that is all air
+    top = Math.min(WH, (top >> 8) + 1); // first layer that is all air
     c.top = top;
     L.fill(0, 0, top << 8);
     L.fill(this.hasSky ? 0xf0 : 0, top << 8);

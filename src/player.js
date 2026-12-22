@@ -886,7 +886,7 @@ export class Player {
     let extra = null;
     if (b.shape === 'door') {
       const up = w.getBlock(x, y + 1, z);
-      if ((up && !BLOCKS[up].replaceable) || !SOLID[below]) return;
+      if (y + 1 >= CH || (up && !BLOCKS[up].replaceable) || !SOLID[below]) return;
       meta = (4 - this.facingMeta()) & 3;
       extra = { x, y: y + 1, z, meta: meta | 4 };
     }
@@ -911,7 +911,7 @@ export class Player {
       if (extra) parts.push(boxesFor(extra.x, extra.y, extra.z, extra.meta));
       if (this.blocked(parts)) return;
     }
-    w.setBlock(x, y, z, id, meta, extra ? { noUpdate: true } : {});
+    w.setBlock(x, y, z, id, meta, extra || b.tall ? { noUpdate: true } : {}); // the other half does not exist yet
     if (isRail(id)) { shapeRail(w, x, y, z); for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [-1, 0, 1]) shapeRail(w, x + dx, y + dy, z + dz); }
     if (extra) { w.setBlock(extra.x, extra.y, extra.z, id, extra.meta, { noUpdate: true }); }
     afterPlace(this, x, y, z, id, meta, this.heldItem());

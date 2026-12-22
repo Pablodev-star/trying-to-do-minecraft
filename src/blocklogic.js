@@ -4,6 +4,7 @@ import * as THREE from '../lib/three.module.min.js';
 import { BLOCKS, B, ITEMS, I, BLOCK_LIMIT } from './registry.js';
 import { POT_PLANTS, LOG_OF, WOODS, DYE_COLORS, COPPER_STAGES, DISCS } from './content.js';
 import { mulberry32 } from './noise.js';
+import { CH } from './worldgen.js';
 import { playSound } from './audio.js';
 
 const DIRS = [[0, 1], [-1, 0], [0, -1], [1, 0]]; // S W N E (order of the vine bits and of `facing` metas)
@@ -279,7 +280,7 @@ export function placeMeta(p, b, x, y, z, hit, fracY) {
   if (id === B.pointed_dripstone) meta = fy === -1 || (!SOLID[w.getBlock(x, y - 1, z)] && SOLID[w.getBlock(x, y + 1, z)]) ? 1 : 0;
   if (b.leaves) meta = 1;
   if (b.support && id !== B.bamboo && supported(w, x, y, z, id, meta ?? 0, true) === false) return null;
-  if (b.tall && (!supported(w, x, y, z, id, 0, true) || w.getBlock(x, y + 1, z))) return null;
+  if (b.tall && (!supported(w, x, y, z, id, 0, true) || w.getBlock(x, y + 1, z) || y + 1 >= CH)) return null;
   if (id === B.bamboo && !supported(w, x, y, z, id)) return null;
   if (b.waterlog && w.getBlock(x, y, z) !== B.water) return null;
   return meta;
