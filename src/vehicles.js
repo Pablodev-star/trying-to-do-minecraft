@@ -2,6 +2,7 @@
 import * as THREE from '../lib/three.module.min.js';
 import { B, BLOCKS, I, ITEMS } from './registry.js';
 import { Entity } from './entities.js';
+import { WATER } from './world.js';
 import { moveEntity } from './physics.js';
 import { enchLevel } from './enchant.js';
 
@@ -84,7 +85,7 @@ export class Boat extends Vehicle {
   inWaterAt() {
     const w = this.world;
     const x = Math.floor(this.pos.x), z = Math.floor(this.pos.z);
-    for (let dy = 1; dy >= -1; dy--) { const y = Math.floor(this.pos.y + 0.2) + dy; if (w.getBlock(x, y, z) === B.water) return y; }
+    for (let dy = 1; dy >= -1; dy--) { const y = Math.floor(this.pos.y + 0.2) + dy; if (WATER[w.getBlock(x, y, z)]) return y; }
     return null;
   }
   control(input, dt, p) {
@@ -247,7 +248,7 @@ export class FishingBobber extends Entity {
   update(dt) {
     super.update(dt);
     const w = this.world;
-    const inWater = w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z)) === B.water;
+    const inWater = WATER[w.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z))] === 1;
     if (this.hooked && !this.hooked.dead) { this.pos.copy(this.hooked.pos).add(new THREE.Vector3(0, this.hooked.h * 0.8, 0)); }
     else if (inWater) {
       const surface = Math.floor(this.pos.y) + 0.88;

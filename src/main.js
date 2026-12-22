@@ -26,7 +26,10 @@ import { SNOWY, DRY, COLD, CAVE_NAMES } from './terrain.js';
 
 const $ = (s) => document.querySelector(s);
 const TPS = 20;
-const SPLASHES = ['¡100% hecho a mano!', '¡Ahora en JavaScript!', '¡Cúbico!', '¡Sin assets robados!', '¡Píxeles procedurales!', '¡Mira, un creeper!', '¡Cuidado con los ghasts!', '¡Pico de diamante!', '¡Vuela en creativo!', '¡Ssssss...!', '¡Más de 300 objetos!', '¡El End te espera!', '¡Picar y construir!'];
+const SPLASHES = ['¡100% hecho a mano!', '¡Ahora en JavaScript!', '¡Cúbico!', '¡Sin assets robados!', '¡Píxeles procedurales!', '¡Mira, un creeper!', '¡Cuidado con los ghasts!', '¡Pico de diamante!', '¡Vuela en creativo!', '¡Ssssss...!', '¡Más de 900 objetos!', '¡Con trazado de rayos!', '¡El End te espera!', '¡Picar y construir!'];
+
+// oceans, beaches, rivers and peaks: bad places to start
+const NO_SPAWN = new Set([0, 1, 5, 7, 8, 26, 27, 28, 29, 30, 31, 32, 33, 34]);
 
 class Game {
   constructor() {
@@ -379,7 +382,7 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
       for (let a = 0; a < 8; a++) {
         const x = Math.round(Math.cos(a / 8 * Math.PI * 2) * r), z = Math.round(Math.sin(a / 8 * Math.PI * 2) * r);
         const h = gen.heightInfo(x, z);
-        if (h.h > 62 && h.biome !== 0 && h.biome !== 1 && h.biome !== 8) {
+        if (h.h > 62 && h.h < 100 && !NO_SPAWN.has(h.biome)) {
           this.world.ensureChunk(x >> 4, z >> 4);
           const y = this.world.surfaceY(x, z);
           if (y > 0 && this.world.getBlock(x, y, z) !== B.water && !BLOCKS[this.world.getBlock(x, y, z)].name.endsWith('leaves')) return { x, y, z };
@@ -1863,7 +1866,9 @@ void main(){ vTw = 0.65 + 0.35 * sin(time * (1.5 + star.y) + star.y * 7.0); vC =
   /** shaders on a slow machine: lower the internal resolution first, then the quality */
   autoScale() {
     if (this.options.gfxAuto === false || document.hidden || !this.running || !this.frameDt) return;
-    const s = this.perf ??= { t: 0, n: 0, slow: 0 }; s.t += this.rawDt; s.n++;
+    const s = this.perf ??= { t: 0, n: 0, slow: 0 };
+    if (this.gfx.pending > 3) { s.t = s.n = 0; return; } // still loading terrain: not representative
+    s.t += this.rawDt; s.n++;
     if (s.t < 3) return;
     const fps = s.n / s.t; s.t = s.n = 0;
     if (fps < 32) s.slow++; else { s.slow = 0; if (fps > 57 && this.gfx.scale < 1 && (s.good = (s.good ?? 0) + 1) > 6) { s.good = 0; this.gfx.scale = Math.min(1, this.gfx.scale + 0.1); this.gfx.resize(); } return; }

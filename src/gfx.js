@@ -154,11 +154,14 @@ vec3 atmosphere(vec3 d, vec3 s){
 void main(){
   float az = (vUv.x - 0.5) * 2.0 * PI, v = vUv.y * 2.0 - 1.0, e = sign(v) * v * v * PI * 0.5; vec3 d = vec3(cos(az) * cos(e), sin(e), sin(az) * cos(e));
   if (hasSky < 0.5) { gl_FragColor = vec4(mix(fogColor, vec3(dot(fogColor, vec3(0.33))), 0.35) * 1.1 + 0.004, 1.0); return; }
-  vec3 q = normalize(vec3(d.x, max(d.y, 0.004), d.z)); vec3 c = atmosphere(q, trueSun);
+  vec3 q = normalize(vec3(d.x, max(d.y, 0.018), d.z)); vec3 c = atmosphere(q, trueSun);
+  // light bounced many times in the air turns the daytime horizon pale blue
+  float hzn = smoothstep(0.3, 0.0, q.y) * smoothstep(0.05, 0.4, trueSun.y), hl = dot(c, vec3(0.25, 0.6, 0.15)); c = mix(c, hl * vec3(0.8, 1.02, 1.3), hzn * 0.9);
   c += vec3(0.006, 0.0105, 0.024) * (0.65 + 0.8 * pow(1.0 - max(d.y, 0.0), 4.0));                          // night glow
   float md = max(dot(d, -trueSun), 0.0); c += vec3(0.05, 0.065, 0.1) * (pow(md, 40.0) * 0.6 + pow(md, 6.0) * 0.12) * smoothstep(0.1, -0.15, trueSun.y);
   float g = dot(c, vec3(0.25, 0.6, 0.15)); c = mix(c, vec3(g) * vec3(0.72, 0.78, 0.86) * 0.62, rain * 0.92);
-  c += flash * vec3(1.2, 1.3, 1.8); if (d.y < 0.0) c *= mix(1.0, 0.55, smoothstep(0.0, -0.4, d.y));
+  c = max(mix(vec3(dot(c, vec3(0.25, 0.6, 0.15))), c, 1.0 + 0.26 * (1.0 - rain)), 0.0) * mix(vec3(1.0), vec3(1.1, 0.92, 0.95), smoothstep(0.3, 0.0, abs(trueSun.y)));
+  c += flash * vec3(1.2, 1.3, 1.8); if (d.y < 0.0) c *= mix(1.0, 0.8, smoothstep(0.0, -0.7, d.y));
   gl_FragColor = vec4(c, 1.0);
 }`;
 
@@ -242,16 +245,15 @@ void main(){
   for (int i = 0; i < ${steps}; i++) {
     float a = (float(i) + dith) / ${steps.toFixed(1)}, t = far * a * a * 0.6 + far * a * 0.4, dt = t - prev; prev = t; vec3 p = cameraPos + v * t;
     vec2 li = voxIn(ivec3(floor(p))) ? voxLt(voxAt(ivec3(floor(p)))) : vec2(1.0, 0.0);
-    float sh = shadowFast(p, li.x);
+    float sh = shadowFast(p, li.x); if (sh > 0.0) sh *= cloudShade(p); // clouds cut the light into beams too
     if (underwater > 0.5) {
       float up = max(63.0 - p.y, 0.0); vec2 q = p.xz + sunDir.xz / max(sunDir.y, 0.2) * up; float cs = caustic(q * 0.55);
       acc += sh * (0.12 + 2.4 * cs) * exp(-(vec3(0.3, 0.09, 0.07)) * (t + up * 0.5)) * dt * 0.085;
     } else {
       float dn = (0.0036 + 0.006 * low + 0.006 * rain) * exp(-max(p.y - 64.0, 0.0) * 0.016) * (0.65 + 0.7 * n3(p * 0.16 + vec3(time * 0.12, 0.0, 0.0)));
-      acc += sh * dn * dt * (i % 4 == 0 ? 1.0 : 1.0);
+      acc += sh * dn * dt;
     }
   }
-  acc *= cloudShade(cameraPos + v * far * 0.35);
   gl_FragColor = vec4(sunE * acc * ph * (underwater > 0.5 ? 1.0 : 3.1), l);
 }`;
 
@@ -267,17 +269,18 @@ vec3 volume(float l){
 void main(){
   vec2 uv = vUv; if (underwater > 0.5) uv += vec2(sin(uv.y * 24.0 + time * 1.7), cos(uv.x * 21.0 + time * 1.4)) * 0.0018;
   float d = texture2D(depth, uv).r; vec3 c = texture2D(tex, uv).rgb, v = worldAt(uv, d) - cameraPos; float l = length(v); v /= l; bool sky = d >= 1.0;
-  vec3 hz = skyTex(normalize(vec3(v.x, max(v.y, 0.015), v.z)));
+  vec3 hz = skyTex(v);
   if (inLava > 0.5) { c = mix(vec3(3.0, 0.7, 0.08), c, exp(-l * 1.6)); }
   else if (underwater > 0.5) {
     if (sky) l = 60.0; vec3 a = exp(-vec3(0.26, 0.075, 0.055) * l); vec3 fog = mix(vec3(0.006, 0.055, 0.075), waterTint * vec3(0.05, 0.13, 0.16), 0.5) * (skyAmb + sunE * 0.12 * max(sunDir.y, 0.1)) * (0.15 + eyeSky * eyeSky);
     c = c * a + fog * (1.0 - a);
   } else if (!sky || hasSky < 0.5) {
-    float far = smoothstep(fogFar * 0.62, fogFar * 0.98, l * (sky ? 0.0 : 1.0));
+    float far = smoothstep(fogFar * 0.72, fogFar * 0.99, l * (sky ? 0.0 : 1.0));
     float hAvg = exp(-max(min(cameraPos.y, cameraPos.y + v.y * l) - 62.0, 0.0) * 0.02), ae = 1.0 - exp(-l * (0.0011 + 0.0045 * rain + 0.0012 * (1.0 - smoothstep(0.1, 0.5, sunDir.y))) * hAvg);
     if (hasSky < 0.5) { ae = 1.0 - exp(-max(l - 6.0, 0.0) * 0.016); hz = mix(fogColor, vec3(lum(fogColor)), 0.35) * 1.1 + 0.004; if (sky) ae = 0.0; }
     float vis = hasSky > 0.5 ? mix(eyeSky, 1.0, smoothstep(40.0, 70.0, cameraPos.y + v.y * l)) : 1.0;
-    c = mix(c, hz * vis, max(ae, far));
+    vec3 nearAir = hasSky > 0.5 ? mix(skyAmb * 1.1, hz, 0.35 + 0.65 * smoothstep(fogFar * 0.3, fogFar, l)) : hz; // the glow around the sun belongs to the distance; shafts add the rest
+    c = mix(c, mix(nearAir, hz, far) * vis, max(ae, far));
   }
   vec4 cl = soft(cloudTex); if (underwater < 0.5) c = c * cl.a + cl.rgb;
   c += volume(sky ? 1000.0 : l) * (inLava > 0.5 ? 0.0 : 1.0);
@@ -303,7 +306,7 @@ void main(){
   if (sunVis > 0.0) { // lens ghosts on the line through the centre
     vec2 q = vUv - 0.5, s = sunPos - 0.5; float f = 0.0; vec3 g = vec3(0.0);
     for (int i = 0; i < 4; i++) { float k = -0.45 - float(i) * 0.38; vec2 d = (q - s * k) * vec2(aspect, 1.0); float r = 0.035 + 0.03 * float(i); g += smoothstep(r, r * 0.75, length(d)) * (0.4 + 0.6 * vec3(i == 0, i == 1 || i == 3, i > 1)) * 0.012; }
-    c += g * sunE * sunVis * smoothstep(0.9, 0.2, length(s));
+    c += g * sunE * sunVis * smoothstep(0.9, 0.2, length(s)) * smoothstep(8.0, 24.0, texture2D(tex, sunPos).r);
   }
   c = max(aces(c * e * 1.55), 0.0); float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = mix(vec3(l), c, 1.12);
   vec2 v = vUv - 0.5; c *= 1.0 - dot(v, v) * 0.42; c = clamp(c, 0.0, 1.0); c = mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));

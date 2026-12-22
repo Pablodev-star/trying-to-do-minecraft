@@ -4,7 +4,7 @@
 // ash, fireflies...). Also handles the player's own effects (sprint dust, bubbles, splashes).
 import * as THREE from '../lib/three.module.min.js';
 import { BLOCKS, B } from './registry.js';
-import { SOLID, OPAQUE } from './world.js';
+import { SOLID, OPAQUE, WATER } from './world.js';
 import { biomeColors, CH } from './worldgen.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -134,9 +134,9 @@ export class Ambient {
     set(['water'], (x, y, z, m) => {
       // spray where a waterfall hits the ground or a pool
       const w = this.game.world;
-      if (w.getBlock(x, y + 1, z) !== B.water) return;
+      if (!WATER[w.getBlock(x, y + 1, z)]) return;
       const below = w.getBlock(x, y - 1, z);
-      if (below === B.water || !SOLID[below]) return;
+      if (WATER[below] || !SOLID[below]) return;
       if (R() < 0.8) for (let i = 0; i < 2; i++) this.ps.spawn(x + R(), y + 0.15, z + R(), C(0xdcecff), V((R() - 0.5) * 2.5, 1.5 + R() * 1.5, (R() - 0.5) * 2.5), 0.5, 0.05, 9);
       if (R() < 0.02) this.game.sfx('splash', x + 0.5, y, z + 0.5);
     });
@@ -162,7 +162,7 @@ export class Ambient {
       const x = p.pos.x + (R() - 0.5) * 24, y = p.pos.y + (R() - 0.3) * 12, z = p.pos.z + (R() - 0.5) * 24;
       const id = w.getBlock(Math.floor(x), Math.floor(y), Math.floor(z));
       if (p.headInWater) {
-        if (id === B.water && R() < 0.5) this.ps.spawn(x, y, z, C(0x8ab0c8), V((R() - 0.5) * 0.1, (R() - 0.5) * 0.1, (R() - 0.5) * 0.1), 3, 0.025, 0, { collide: false });
+        if (WATER[id] && R() < 0.5) this.ps.spawn(x, y, z, C(0x8ab0c8), V((R() - 0.5) * 0.1, (R() - 0.5) * 0.1, (R() - 0.5) * 0.1), 3, 0.025, 0, { collide: false });
         continue;
       }
       if (id !== 0) continue;

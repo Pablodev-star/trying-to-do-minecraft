@@ -62,15 +62,15 @@ export const opaqueFrag = (q) => defs(q) + COMMON + SKY + SHADOW + VOXEL + WATER
 uniform sampler2D giTex, giGeo; uniform vec2 giSize; uniform float giOn;
 // ray traced light, upsampled without crossing edges
 vec4 readGI(vec3 n){
-  vec2 p = gl_FragCoord.xy * 0.5 - 0.5, i = floor(p), f = p - i; vec4 s = vec4(0.0); float w = 1e-5;
+  vec2 p = gl_FragCoord.xy * 0.5 - 0.5, i = floor(p), f = p - i; vec3 s = vec3(0.0), s2 = vec3(0.0); float w = 1e-5, w2 = 1e-5;
   for (int k = 0; k < 4; k++) {
     vec2 o = vec2(float(k & 1), float(k >> 1)); ivec2 c = ivec2(clamp(i + o, vec2(0.0), giSize - 1.0));
     vec4 g = texelFetch(giTex, c, 0); vec4 ge = texelFetch(giGeo, c, 0);
     float bw = (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y) + 0.01;
-    bw *= exp(-abs(g.a - vViewZ) * 12.0 / (0.5 + vViewZ * 0.15)) * (ge.a < 0.01 ? 0.3 : pow(max(dot(ge.rgb * 2.0 - 1.0, n), 0.0), 8.0)) + 1e-5;
-    s += vec4(g.rgb, 1.0) * bw; w += bw;
+    bw *= exp(-abs(g.a - vViewZ) * 12.0 / (0.5 + vViewZ * 0.15)); s2 += g.rgb * bw; w2 += bw;   // same place
+    bw *= ge.a < 0.01 ? 0.3 : pow(max(dot(ge.rgb * 2.0 - 1.0, n), 0.0), 8.0); s += g.rgb * bw; w += bw; // same surface
   }
-  return vec4(s.rgb / w, clamp((w - 4e-5) * 200.0, 0.0, 1.0));
+  return vec4(mix(s2 / w2, s / w, clamp(w * 60.0 - 0.01, 0.0, 1.0)), clamp(w2 * 60.0 - 0.01, 0.0, 1.0));
 }
 void main(){
   vec3 V = cameraPos - vWorldPos; float dist = length(V); V /= dist;

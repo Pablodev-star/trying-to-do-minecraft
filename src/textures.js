@@ -882,6 +882,42 @@ export const SPAWN_EGG_COLORS = {
   slime: [0x7ebf6e, 0x3a7a2a], zombified_piglin: [0x8a8078, 0xff8a1a], ghast: [0xd8c8f0, 0xd02040], blaze: [0x3a2a26, 0xff7a1a],
   ender_dragon: [0x2a1e30, 0xff9a20], iron_golem: [0xb8b0a8, 0x6a8a3a], witch: [0x3a1a3a, 0x6aa040],
 };
+// added later: [name, colours]. Their items go after all the others so old saves keep their ids
+export const SPAWN_EGGS_2 = {
+  zombie_villager: ['aldeano zombi', 0x563c33, 0x799c65],
+  fox: ['zorro', 0xd5b69f, 0xcc6920],
+  rabbit: ['conejo', 0x995f40, 0x734831],
+  cat: ['gato', 0xefc88e, 0x957256],
+  parrot: ['loro', 0x0da70b, 0xff2020],
+  panda: ['panda', 0xe7e7e7, 0x1b1b22],
+  bee: ['abeja', 0xedc343, 0x43241b],
+  goat: ['cabra', 0xa5947c, 0x55493e],
+  frog: ['rana', 0xd07444, 0xffc77c],
+  turtle: ['tortuga', 0xe7e7e7, 0x00afaf],
+  squid: ['calamar', 0x223b4d, 0x708899],
+  cod: ['bacalao', 0xc1a76a, 0xe5c48b],
+  salmon: ['salmón', 0xa00f10, 0x0e8474],
+  tropical_fish: ['pez tropical', 0xef6915, 0xfff9ef],
+  dolphin: ['delfín', 0x223b4d, 0xf9f9f9],
+  polar_bear: ['oso polar', 0xf2f2f2, 0x959590],
+  llama: ['llama', 0xc09e7d, 0x995f40],
+  husk: ['zombi momificado', 0x797061, 0xe6cc94],
+  drowned: ['ahogado', 0x8ff1d7, 0x799c65],
+  stray: ['esqueleto errante', 0x617677, 0xddeaea],
+  cave_spider: ['araña de cueva', 0x0c424e, 0xa80e0e],
+  silverfish: ['lepisma', 0x6e6e6e, 0x303030],
+  magma_blob: ['masa de magma', 0x340000, 0xfcfc00],
+  night_wraith: ['espectro nocturno', 0x43518a, 0x88ff00],
+  bandit: ['bandido', 0x8a7a6a, 0x4a3a2a],
+  brute: ['matón', 0x7a6a5a, 0x5a2a1a],
+  abyssal_eel: ['anguila abisal', 0x5a8272, 0xf17d30],
+  purpur_sentinel: ['centinela de púrpura', 0x946794, 0x4d3852],
+  ash_goblin: ['duende de ceniza', 0x995f40, 0xf9f3a4],
+  hellboar: ['jabalí infernal', 0xc66e55, 0x5f6464],
+  lava_wader: ['caminante de lava', 0x9c3436, 0x4d494d],
+  charred_skeleton: ['esqueleto calcinado', 0x141414, 0x474d4d],
+};
+for (const [m, [, a, b]] of Object.entries(SPAWN_EGGS_2)) itemSpriteDefs[m + '_spawn_egg'] = () => spawnEgg(m + 'egg', a, b);
 for (const [m, [a, b]] of Object.entries(SPAWN_EGG_COLORS)) itemSpriteDefs[m + '_spawn_egg'] = () => spawnEgg(m + 'egg', a, b);
 
 Object.assign(itemSpriteDefs, itemTex2({ Tex, hex, shade, blob, gem, dust, rod, toolSprite, spawnEgg, food, WOOL_COLORS, items: { ...itemSpriteDefs } }));

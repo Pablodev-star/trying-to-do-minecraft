@@ -1,5 +1,5 @@
 // Block + item registry, recipes, smelting and fuel tables.
-import { WOOL_COLORS, SPAWN_EGG_COLORS } from './textures.js';
+import { WOOL_COLORS, SPAWN_EGG_COLORS, SPAWN_EGGS_2 } from './textures.js';
 import { addBlocks, addItems, addRecipes, SLAB_MATS_2, SMELTING_2 } from './content.js';
 
 export const BLOCKS = [];   // id -> block def
@@ -406,6 +406,7 @@ const MOB_N = {
 };
 for (const m of Object.keys(SPAWN_EGG_COLORS)) item(`${m}_spawn_egg`, `Huevo generador de ${MOB_N[m]}`, { spawnEgg: m });
 addItems(item);
+for (const [m, [n]] of Object.entries(SPAWN_EGGS_2)) item(`${m}_spawn_egg`, `Huevo generador de ${n}`, { spawnEgg: m });
 
 // helpers
 export function itemDef(id) { return ITEMS[id]; }
@@ -660,8 +661,8 @@ export function creativeTabs() {
     else if (it.kind === 'block') {
       const b = BLOCKS[it.id];
       if (b.render === 'cross' || b.render === 'box' || b.light || b.name.endsWith('_wool') || b.name.endsWith('_concrete')) deco.push(it.id); else blocks.push(it.id);
-    } else if (it.kind === 'armor' || it.toolType === 'sword' || it.toolType === 'bow' || it.name === 'arrow') combat.push(it.id);
-    else if (it.kind === 'tool' || it.name.endsWith('bucket') || it.name === 'compass' || it.name === 'clock') tools.push(it.id);
+    } else if (it.kind === 'armor' || it.toolType === 'sword' || it.toolType === 'bow' || /^(arrow|shield|crossbow|trident|mace|wind_charge|totem.*)$/.test(it.name)) combat.push(it.id);
+    else if (it.kind === 'tool' || it.name.endsWith('bucket') || /compass$|^clock$|^spyglass$/.test(it.name)) tools.push(it.id);
     else if (it.food) food.push(it.id);
     else misc.push(it.id);
   }
